@@ -6,7 +6,7 @@ Last updated Dec 15, 2026. Part of the `qwen38-port` branch of [22Caught/llama.c
 
 The `qwen38-port` branch brings the SILVERTHRONE32 RDNA3 INT4 speed path onto llama.cpp master as of commit `557d166` (Dec 15, 2026): it is that commit's source with the port applied, 25 files changed (about 4,300 added lines, including the check scripts and calibration tools). The same change is also included as a single patch, [`rdna3-int4-qwen27b.patch`](rdna3-int4-qwen27b.patch), next to this guide.
 
-It contains the INT4 WMMA kernels, the RDNA3 gated-delta-net prefill and flash-attention kernels, the decode fusions upstream lacks, the IQ4_XS head cache, the launch scripts and the quantization tools, plus Q8 cache support and multilingual calibration added in the port. Upstream llama.cpp now does several of the fork's other speedups itself, so those are left to upstream; the table at the end lists them. It leaves out the fork's Ossicle audio changes.
+It contains the INT4 WMMA kernels, the RDNA3 gated-delta-net prefill and flash-attention kernels, the decode fusions upstream lacks, the IQ4_XS head cache, the launch scripts and the quantization tools, plus Q8 cache support and optional multilingual calibration added in the port. Upstream llama.cpp now does several of the fork's other speedups itself, so those are left to upstream; the table at the end lists them. It leaves out the fork's Ossicle audio changes.
 
 Realistic target on one RX 7900 XT: about 45-48 tokens/s decode and about 1,900-2,000 tokens/s prefill (pp512, fast preset) on Qwen3.8-27B. The fork logged 47.9-49.3 tokens/s decode; its 50.1 headline was a peak. This version leaves out five small decode fusions that upstream has no equivalent for, an estimated 3-4% of decode speed.
 
@@ -29,7 +29,7 @@ You need Linux with a recent ROCm, about 140 GB of free disk, and a few hours fo
 | Disk | about 140 GB free | HF download 55 GB, BF16 GGUF 55 GB, INT4 GGUF 16 GB, head cache 0.7 GB |
 | RAM | 32 GB or more (the long calibration keeps about 10 GiB of samples in RAM) | The GGUF readers memory-map large files |
 | Python | 3.10+ with ROCm PyTorch, `transformers` (with Qwen3.5 support), `numpy`, `scipy`, `safetensors`, `sentencepiece` | GPTQ calibration runs on the GPU through PyTorch |
-| Data | WikiText-2 raw (`wiki.train.raw`, `wiki.test.raw`) and plain text in your languages | Calibration text for GPTQ; wiki.test.raw for the quality check |
+| Data | WikiText-2 raw (`wiki.train.raw`, `wiki.test.raw`); plain text in your languages only for the optional multilingual calibration | Calibration text for GPTQ; wiki.test.raw for the quality check |
 
 The fork's author built with ROCm "10.1" and AMD clang 24. If your build fails on `__amdgpu_buffer_rsrc_t` or `__builtin_amdgcn_raw_buffer_load_b128`, your compiler is too old: upgrade ROCm.
 
@@ -87,11 +87,14 @@ The speedup only works with a specially prepared GGUF: Hadamard-rotated weights,
    # PyTorch for ROCm: follow pytorch.org's ROCm install line for your ROCm version
    ```
 
-2. Build a multilingual calibration file. GPTQ tunes the 4-bit weights on sample text; calibrating on English only (as the fork did) leaves other languages less protected. Save plain text in each target language, one UTF-8 file per language or period (for Greek, one file each for Homeric, Classical, Koine, Byzantine and Modern), plus English `wiki.train.raw`. mix_calib.py normalizes everything to Unicode NFC and splits files that have no blank lines between paragraphs, so plain text dumps work as they are. Aim for 800,000 characters per file: the long calibration in step 6 needs over a million tokens in total, and the tool flags files that are short.
+2. Choose the calibration text. GPTQ tunes the 4-bit weights on sample text. The default is English WikiText, `wiki.train.raw`, as in the original fork: it suits English and general use, and its roughly 2 million tokens are enough for the long calibration in step 6. With English, go straight to step 3.
 
-   Because the model's main job is translating into English, also give English and translation a bigger share. `make_pairs.py` turns parallel text into paragraphs of an original passage followed by its English translation, so calibration sees the same read-then-write-English pattern as your real use. For Greek, Latin and Hebrew, download the parquet file of the [sol-r/ancient-aligned](https://huggingface.co/datasets/sol-r/ancient-aligned) dataset on Hugging Face (about 70,000 passages and verses with English: Homer, Thucydides, Cicero, Ovid, the Septuagint, the Greek New Testament, the Hebrew Bible, the Vulgate), save it as `ancient-aligned.parquet`, and `pip install pyarrow` to read it; if a language name doesn't match, the tool lists the names the file uses. For Arabic, Persian, Turkish and the modern languages, export [Tatoeba](https://tatoeba.org/en/downloads) sentence pairs with English as TSV (add `--english-first` if English is the first language in your export). Two line-by-line matching files also work (`--src original.txt --tgt english.txt`). The command below gives English WikiText double weight; counting the English half of each pair, English is then about a fifth of the mix, and the tool prints each file's share. These datasets carry attribution licences (CC BY-SA, CC BY): fine for calibrating your own model; credit them if you ever publish the calibration file.
+   **Optional: multilingual calibration.** If the model will read other languages, calibrating on English only leaves them less protected, so build a mixed file instead. Save plain text in each target language, one UTF-8 file per language or period (for Greek, one file each for Homeric, Classical, Koine, Byzantine and Modern), plus English `wiki.train.raw`. mix_calib.py normalizes everything to Unicode NFC and splits files that have no blank lines between paragraphs, so plain text dumps work as they are. Aim for 800,000 characters per file: the long calibration in step 6 needs over a million tokens in total, and the tool flags files that are short.
+
+   If the work is translating into English, also give English and translation a bigger share. `make_pairs.py` turns parallel text into paragraphs of an original passage followed by its English translation, so calibration sees the same read-then-write-English pattern as your real use. For Greek, Latin and Hebrew, download the parquet file of the [sol-r/ancient-aligned](https://huggingface.co/datasets/sol-r/ancient-aligned) dataset on Hugging Face (about 70,000 passages and verses with English: Homer, Thucydides, Cicero, Ovid, the Septuagint, the Greek New Testament, the Hebrew Bible, the Vulgate), save it as `ancient-aligned.parquet`, and `pip install pyarrow` to read it; if a language name doesn't match, the tool lists the names the file uses. For Arabic, Persian, Turkish and the modern languages, export [Tatoeba](https://tatoeba.org/en/downloads) sentence pairs with English as TSV (add `--english-first` if English is the first language in your export). Two line-by-line matching files also work (`--src original.txt --tgt english.txt`). The command below gives English WikiText double weight; counting the English half of each pair, English is then about a fifth of the mix, and the tool prints each file's share. These datasets carry attribution licences (CC BY-SA, CC BY): fine for calibrating your own model; credit them if you ever publish the calibration file.
 
    ```bash
+   # Optional: only for the multilingual calibration file
    pip install pyarrow
    for l in greek latin hebrew; do
      python tools/rdna3-int4-quant/make_pairs.py pairs_${l}_en.txt --table ancient-aligned.parquet --language $l
@@ -123,11 +126,12 @@ The speedup only works with a specially prepared GGUF: Hadamard-rotated weights,
      --hf qwen38-27b --calib-text wiki.train.raw --validate 4
    ```
 
-6. Run GPTQ calibration, one layer at a time on the GPU, with the accuracy options. 512 sequences of 2,048 tokens show the compression how the model handles long documents, spread evenly across the mixed file. `--act-order` quantizes the most active weights first, and `--sequential` tunes each layer on the outputs of the already-compressed layers before it; both keep the file format unchanged. The samples (about 10 GiB) are kept in system RAM automatically, so you need 32 GB of RAM. Expect a run several times longer than the default recipe: plan for overnight. If the text is too short, the script stops and says how many tokens it needs. For the author's original recipe instead, drop the two new options and use `--calib 128 --ctx 512 --bs 8`.
+6. Run GPTQ calibration, one layer at a time on the GPU, with the accuracy options. 512 sequences of 2,048 tokens show the compression how the model handles long documents, spread evenly across the calibration file. `--act-order` quantizes the most active weights first, and `--sequential` tunes each layer on the outputs of the already-compressed layers before it; both keep the file format unchanged. The samples (about 10 GiB) are kept in system RAM automatically, so you need 32 GB of RAM. Expect a run several times longer than the default recipe: plan for overnight. If the text is too short, the script stops and says how many tokens it needs. For the author's original recipe instead, drop the two new options and use `--calib 128 --ctx 512 --bs 8`.
 
    ```bash
+   CALIB=wiki.train.raw   # or calib_mix.txt, if you built the multilingual file in step 2
    python tools/rdna3-int4-quant/gptq_layerwise.py --gguf qwen38-27b-bf16.gguf \
-     --hf qwen38-27b --calib-text calib_mix.txt --group 32 \
+     --hf qwen38-27b --calib-text $CALIB --group 32 \
      --calib 512 --ctx 2048 --bs 4 --act-order --sequential \
      --out gptq27b_g32.safetensors
    ```
@@ -172,7 +176,7 @@ export INT4_HEAD="$PWD/head_iq4_xs.bin"   # optional; leave unset if you skipped
 export LD_LIBRARY_PATH="$INT4_BIN:$LD_LIBRARY_PATH"
 ```
 
-**Run every check at once.** `verify.sh` runs the kernel self-tests and every measurement below (speed, quality, the Q8 cache at 32k tokens), then starts a test server and asks it exact-quote and translation questions (Ancient Greek, Arabic, Hebrew). It takes about 40 minutes (`--quick`: about 15) and writes the results to `summary.md` in a new `int4-verify-<date>` folder; paste that file back when asking for help. If writing speed comes out low, run it again with `--switches` to time each speedup on its own. The sections below explain each measurement if you would rather run them by hand.
+**Run every check at once.** `verify.sh` runs the kernel self-tests and every measurement below (speed, quality, the Q8 cache at 32k tokens), then starts a test server and asks it exact-quote and translation questions (Ancient Greek, Arabic, Hebrew; a wrong translation only warns). It takes about 40 minutes (`--quick`: about 15) and writes the results to `summary.md` in a new `int4-verify-<date>` folder; paste that file back when asking for help. If writing speed comes out low, run it again with `--switches` to time each speedup on its own. The sections below explain each measurement if you would rather run them by hand.
 
 ```bash
 examples/rdna3-int4/verify.sh --wiki wiki.test.raw
@@ -218,7 +222,7 @@ Best-estimate context on 20 GB (model with the 8-bit output layer about 15.8 GB;
 | Text only, GPU also drives your desktop | about 3.0 GB | about 85k tokens |
 | With vision (mmproj about 0.9 GB) and desktop | about 2.1 GB | about 60k tokens |
 
-Start the server for long multilingual chats like this. `INT4_CKPT=8` keeps 8 recurrent-state checkpoints in system RAM (about 150 MB each), so a long chat is not re-read from the start when the server cannot reuse its cache.
+Start the server for long chats and documents like this. `INT4_CKPT=8` keeps 8 recurrent-state checkpoints in system RAM (about 150 MB each), so a long chat is not re-read from the start when the server cannot reuse its cache.
 
 ```bash
 INT4_KV=q8_0 INT4_CTX=98304 INT4_CKPT=8 GGML_INT4_PREFILL=quality \
@@ -248,7 +252,7 @@ For faithful quoting and facts from documents, use the `quality` preset, keep ev
 | `INT4_KV` | `q8_0`; `f16` to rule the cache out on short documents | Q8 is close to lossless (expected within about 0.5% of F16). |
 | `INT4_HEAD` | Leave unset; build with --embd q8_0 (Step 3) | An 8-bit output layer is close to lossless for rare scripts and exact wording. It uses about 0.3 GB more VRAM than the 6-bit layer with the head cache and costs about 4% of decode speed. |
 | `--spec-type ngram-simple` | On | Every guess is checked by the full model; speeds up quotes from earlier text. Pair it with the quality preset: under fast, long guesses are checked with 4-bit math. |
-| Calibration (Step 3) | Multilingual mix, 512 × 2,048 samples, --act-order --sequential | Protects reading accuracy in your languages, not just writing. |
+| Calibration (Step 3) | 512 × 2,048 samples, --act-order --sequential; the multilingual mix if you read other languages | Long samples protect long-document reading; the mix also protects reading in languages other than English. |
 
 Example launch for document work:
 
@@ -291,8 +295,9 @@ GGUF_NO_SHARED_INPUT_MERGE=1 python convert_hf_to_gguf.py qwen35-9b \
   --outtype bf16 --no-mtp --outfile qwen35-9b-bf16.gguf
 python tools/rdna3-int4-quant/gptq_layerwise.py --gguf qwen35-9b-bf16.gguf \
   --hf qwen35-9b --calib-text wiki.train.raw --validate 4
+CALIB=wiki.train.raw   # or calib_mix.txt for the multilingual mix
 python tools/rdna3-int4-quant/gptq_layerwise.py --gguf qwen35-9b-bf16.gguf \
-  --hf qwen35-9b --calib-text calib_mix.txt --group 32 \
+  --hf qwen35-9b --calib-text $CALIB --group 32 \
   --calib 512 --ctx 2048 --bs 4 --act-order --sequential \
   --out gptq9b_g32.safetensors
 python tools/rdna3-int4-quant/rotate_quantize_split.py qwen35-9b-rotq4-gptq.gguf \
@@ -304,7 +309,7 @@ INT4_ALIAS=qwen3.5-9b-int4 INT4_KV=q8_0 INT4_CTX=262144 INT4_CKPT=8 GGML_INT4_PR
   examples/rdna3-int4/serve.sh --spec-type ngram-simple
 ```
 
-The same `calib_mix.txt` works for all three models.
+The same calibration file, English `wiki.train.raw` or the multilingual `calib_mix.txt`, works for all three models.
 
 ## Troubleshooting and switches
 
@@ -355,8 +360,8 @@ The fork branched from llama.cpp on Aug 3, 2026; this version sits on llama.cpp 
 | Quantization tools | Removed the author's hardcoded paths; layer counts read from the GGUF | They pointed at `/mnt/data/...` and assumed 64 layers |
 | Head cache | Added `head_offset.py` | The fork hardcoded its own file's byte offset |
 | Q8 cache, prefill | RDNA3 attention kernel decodes Q8 K/V to F16 as each tile loads | The fork's kernel was F16-only; long documents fell back to upstream, which converts the whole cache every batch |
-| Calibration | Samples spread over the whole text file; mix_calib.py interleaves languages, finds paragraphs in WikiText and one-sentence-per-line files, caps paragraph length and normalizes to NFC | The script used only the first 65k tokens, so a multilingual file would calibrate on one language |
-| Calibration for translation | make_pairs.py (original + English paragraphs from parallel text); mix_calib.py --weight for a bigger English share, interleaved evenly | The model's job is translating into English, so calibration should see that pattern |
+| Calibration | Samples spread over the whole text file; mix_calib.py interleaves languages, finds paragraphs in WikiText and one-sentence-per-line files, caps paragraph length and normalizes to NFC. The mix is optional; English WikiText stays the default, as in the fork | The script used only the first 65k tokens, so a multilingual file would calibrate on one language |
+| Calibration for translation | Optional: make_pairs.py (original + English paragraphs from parallel text); mix_calib.py --weight for a bigger English share, interleaved evenly | When the job is translating into English, calibration should see that pattern |
 | GPTQ calibration | --act-order and --sequential options; large calibration sets kept in system RAM; a clear message when the text is too short | Standard GPTQ refinements the script lacked; 512 x 2,048 samples (about 10 GiB) do not fit in VRAM. Off by default, so the original recipe is reproduced bit for bit |
 | Server launcher | INT4_KV, INT4_CTX, INT4_CKPT and INT4_ALIAS settings | Cache type, context, checkpoints and model name were hardcoded |
 

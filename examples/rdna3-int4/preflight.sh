@@ -286,7 +286,7 @@ if [[ -f $work/calib_mix.txt ]]; then
     if (( chars >= 5000000 )); then pass "calib_mix.txt: $chars characters"
     else warn "calib_mix.txt: only $chars characters; --calib 512 --ctx 2048 needs over a million tokens (roughly 5 million characters): add text"; fi
 else
-    info "calib_mix.txt not made yet (step 3.2)"; next=${next:-"step 3.2: build calib_mix.txt"}
+    info "calib_mix.txt not made (optional multilingual calibration, step 3.2); step 3.6 uses English wiki.train.raw otherwise"
 fi
 
 if [[ -f $f_hf/config.json ]]; then

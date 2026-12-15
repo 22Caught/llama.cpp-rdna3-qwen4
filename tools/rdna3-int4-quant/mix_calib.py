@@ -1,5 +1,7 @@
 """Interleave plain-text files (one per language) into one GPTQ calibration file.
 
+Optional: for English and general use, skip this and give gptq_layerwise.py wiki.train.raw directly.
+
 Each file contributes up to --chars characters (times its --weight), and paragraphs are interleaved in
 proportion, so the calibration sequences that gptq_layerwise.py spreads over the file see every language
 throughout. Text is normalized to Unicode NFC (precomposed accents, as in most web text), blank lines that
