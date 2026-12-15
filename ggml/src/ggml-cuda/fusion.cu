@@ -7,6 +7,7 @@
 #include "fp8.cuh"
 #include "gated_delta_net.cuh"
 #include "inkling2.cuh"
+#include "int4-wmma.cuh"
 #include "mm.cuh"
 #include "mmq-few.cuh"
 #include "mmvf.cuh"
@@ -24,6 +25,7 @@
 #include <algorithm>
 #include <cstring>
 #include <initializer_list>
+#include <mutex>
 #include <unordered_map>
 
 // the weight scale forms that the fused gate/up/GLU kernels apply: per-tensor or per-expert, NVFP4 (mmvq/mmq) or F8 (mmvf)
@@ -47,6 +49,11 @@ static bool ggml_cuda_should_fuse_mul_mat(const ggml_tensor * ffn_up,
 
     const bool is_mul_mat     = ffn_up->op == GGML_OP_MUL_MAT     && ffn_gate->op == GGML_OP_MUL_MAT     && glu->op == GGML_OP_GLU;
     const bool is_mul_mat_id  = ffn_up->op == GGML_OP_MUL_MAT_ID  && ffn_gate->op == GGML_OP_MUL_MAT_ID  && glu->op == GGML_OP_GLU;
+
+    // rotated INT4 weights (GGML_INT4): the fused paths must rotate the activations inside the Q8_1 quantization
+    if ((ggml_cuda_int4_rotated(ffn_up->src[0]) || ggml_cuda_int4_rotated(ffn_gate->src[0])) && !ggml_cuda_int4_fused_ok(ffn_up->src[1])) {
+        return false;
+    }
 
     GGML_ASSERT(ffn_up && ffn_gate && glu);
 
@@ -161,6 +168,11 @@ bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor) {
     const bool bad_padding_clear = ggml_backend_buffer_get_usage(src0->buffer) == GGML_BACKEND_BUFFER_USAGE_COMPUTE &&
                                    ggml_nbytes(src0) != ggml_backend_buffer_get_alloc_size(src0->buffer, src0) &&
                                    src0->view_src;
+
+    // rotated INT4 weights (GGML_INT4): the activation rotation is fused into the Q8_1 quantization, which needs F32 rows of a supported width
+    if (ggml_cuda_int4_rotated(src0) && (!ggml_cuda_int4_fused_ok(src1) || dst->type != GGML_TYPE_F32)) {
+        return false;
+    }
 
     const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
     bool use_mul_mat_vec_q = ggml_cuda_should_use_mmvq(src0->type, cc, src1->ne[1]) && !bad_padding_clear &&
@@ -1993,6 +2005,242 @@ static int ggml_cuda_try_fuse_hc_weights(ggml_backend_cuda_context * cuda_ctx, g
 }
 
 // try and fuse nodes and return the number of nodes to skip
+// ---- rotated INT4 weights (GGML_INT4, see int4-wmma.cu): fusions that apply an elementwise prologue while the matmul rotates its
+// activations, and a residual add in its epilogue.  Upstream fuses a residual add into decode matvecs itself (mul_mat + add below).
+
+// rotated INT4 MUL_MAT -> [RESHAPE] -> ADD(residual): returns the number of nodes after the MUL_MAT that the GEMM epilogue absorbs (1 or 2), or 0
+static int ggml_cuda_int4_residual_add(const ggml_cgraph * cgraph, int mm_idx, const float ** res, ggml_tensor ** add_node, const ggml_tensor ** res_t = nullptr) {
+    if (mm_idx + 1 >= cgraph->n_nodes) {
+        return 0;
+    }
+    const ggml_tensor * mm = cgraph->nodes[mm_idx];
+    if (!ggml_node_has_n_uses(cgraph, mm_idx, 1)) {
+        return 0;
+    }
+    int extra = 1;
+    const ggml_tensor * cand = mm;
+    ggml_tensor * add = cgraph->nodes[mm_idx + 1];
+    if (add->op == GGML_OP_RESHAPE && add->src[0] == mm && mm_idx + 2 < cgraph->n_nodes) {
+        cand = add;
+        add = cgraph->nodes[mm_idx + 2];
+        extra = 2;
+    }
+    if (add->op != GGML_OP_ADD || (add->src[0] != cand && add->src[1] != cand)) {
+        return 0;
+    }
+    const ggml_tensor * other = add->src[0] == cand ? add->src[1] : add->src[0];
+    if (other == cand || other->type != GGML_TYPE_F32 || add->type != GGML_TYPE_F32 || !ggml_is_contiguous(other) || !ggml_is_contiguous(add) ||
+        ggml_nelements(other) != ggml_nelements(mm) || !ggml_are_same_shape(other, add) || ggml_nelements(add) != ggml_nelements(mm)) {
+        return 0;
+    }
+    *res = (const float *) other->data;
+    *add_node = add;
+    if (res_t) {
+        *res_t = other;
+    }
+    return extra;
+}
+
+// GDN per-head RMS norm * weight outputs that the ssm_out matvec applies inside its rotation instead (the norm nodes are skipped)
+struct ggml_cuda_int4_hnorm {
+    const float * x;
+    const float * w;
+    float         eps;
+};
+static std::mutex g_int4_hnorm_mu;
+static std::unordered_map<const ggml_tensor *, ggml_cuda_int4_hnorm> g_int4_hnorm;
+
+void ggml_cuda_fusion_int4_reset() {
+    std::lock_guard<std::mutex> lk(g_int4_hnorm_mu);
+    g_int4_hnorm.clear();
+}
+
+static bool ggml_cuda_int4_env_on(const char * name) {
+    const char * v = getenv(name);
+    return v == nullptr || atoi(v) != 0;
+}
+
+// returns the number of nodes to skip after i, or -1 when none of the INT4 fusions applies
+static int ggml_cuda_try_fuse_int4(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+    ggml_tensor * node = cgraph->nodes[i];
+
+    // attention output gate: CONT(gate view) -> sigmoid -> MUL(attention, sigmoid) feeding a rotated INT4 matvec (one token): the gate is
+    // applied while the matvec rotates
+    if (node->op == GGML_OP_CONT && i + 3 < cgraph->n_nodes) {
+        static const bool gate_ok = ggml_cuda_int4_env_on("GGML_MV_GATE");
+        const ggml_tensor * sg = cgraph->nodes[i + 1];
+        const ggml_tensor * mu = cgraph->nodes[i + 2];
+        const ggml_tensor * mm = cgraph->nodes[i + 3];
+        const ggml_tensor * gv = node->src[0];
+        if (gate_ok && sg->op == GGML_OP_UNARY && ggml_get_unary_op(sg) == GGML_UNARY_OP_SIGMOID && sg->src[0] == node &&
+            mu->op == GGML_OP_MUL && (mu->src[0] == sg || mu->src[1] == sg) &&
+            mm->op == GGML_OP_MUL_MAT && mm->src[1] == mu && ggml_cuda_int4_converted(mm->src[0]) &&
+            ggml_nelements(mu) == mm->src[0]->ne[0] && ggml_nelements(mu) == ggml_nelements(node) && gv && gv->type == GGML_TYPE_F32 && node->type == GGML_TYPE_F32 &&
+            gv->ne[0] == 256 && gv->nb[0] == sizeof(float) && gv->nb[1] % (16 * sizeof(float)) == 0 && gv->ne[2] == 1 && gv->ne[3] == 1 && (mm->src[0]->ne[0] % 256) == 0 &&
+            (uintptr_t) gv->data % 16 == 0 && ggml_node_has_n_uses(cgraph, i, 1) && ggml_node_has_n_uses(cgraph, i + 1, 1) && ggml_node_has_n_uses(cgraph, i + 2, 1)) {
+            const ggml_tensor * att = mu->src[0] == sg ? mu->src[1] : mu->src[0];
+            if (att->type == GGML_TYPE_F32 && ggml_is_contiguous(att) && ggml_nelements(att) == ggml_nelements(mu) && (uintptr_t) att->data % 16 == 0 &&
+                mm->src[1]->ne[1] * mm->src[1]->ne[2] * mm->src[1]->ne[3] == 1 && ggml_nelements(mu) == (int64_t) gv->ne[0] * gv->ne[1]) {
+                const float * res = nullptr;
+                ggml_tensor * add = nullptr;
+                const ggml_tensor * res_t = nullptr;
+                const int r = ggml_cuda_int4_residual_add(cgraph, i + 3, &res, &add, &res_t);
+                ggml_cuda_mm_fusion_args_host fusion_args;
+                fusion_args.x_bias = r ? res_t : nullptr;
+                ggml_cuda_int4_matvec(*cuda_ctx, mm->src[0], mm->src[1], r ? add : cgraph->nodes[i + 3], r ? &fusion_args : nullptr,
+                                      (const float *) att->data, (const float *) gv->data, 2, (int) (gv->nb[1] / sizeof(float)));
+                return 3 + r;
+            }
+        }
+    }
+
+    // GDN output: RMS norm (128) * weight, then silu(z) * norm feeding ssm_out (one token): the matvec's rotation applies the norm, no kernel here
+    if (node->op == GGML_OP_RMS_NORM && ggml_cuda_can_fuse(cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_MUL }, {}) &&
+        node->src[0]->ne[0] == 128 && node->src[0]->ne[2] == 1 && node->src[0]->ne[3] == 1) {
+        static const bool hn_ok = ggml_cuda_int4_env_on("GGML_MV_HNORM");
+        ggml_tensor * nm = cgraph->nodes[i + 1];
+        const ggml_tensor * x  = node->src[0];
+        const ggml_tensor * wt = nm->src[0] == node ? nm->src[1] : nm->src[0];
+        if (hn_ok && nm->extra == nullptr && x->type == GGML_TYPE_F32 && ggml_is_contiguous(x) && wt->type == GGML_TYPE_F32 && ggml_is_contiguous(wt) &&
+            ggml_nelements(wt) == 128 && nm->type == GGML_TYPE_F32 && ggml_is_contiguous(nm) && ((uintptr_t) x->data | (uintptr_t) wt->data) % 16 == 0) {
+            for (int j = i + 2; j < cgraph->n_nodes && j < i + 14; j++) {
+                const ggml_tensor * un = cgraph->nodes[j];
+                if (un->op != GGML_OP_UNARY || ggml_get_unary_op(un) != GGML_UNARY_OP_SILU) {
+                    continue;
+                }
+                if (!ggml_cuda_can_fuse(cgraph, j, { GGML_OP_UNARY, GGML_OP_MUL }, { GGML_UNARY_OP_SILU }) || j + 2 >= cgraph->n_nodes) {
+                    break;
+                }
+                const ggml_tensor * mul   = cgraph->nodes[j + 1];
+                const ggml_tensor * other = mul->src[0] == un ? mul->src[1] : mul->src[0];
+                const ggml_tensor * mm    = cgraph->nodes[j + 2];
+                if (mm->op == GGML_OP_RESHAPE && mm->src[0] == mul && j + 3 < cgraph->n_nodes) {
+                    mul = mm;
+                    mm  = cgraph->nodes[j + 3];
+                }
+                int users = 0;
+                for (int q = i + 2; q < cgraph->n_nodes; q++) {
+                    for (int sidx = 0; sidx < GGML_MAX_SRC; sidx++) {
+                        users += cgraph->nodes[q]->src[sidx] == nm;
+                    }
+                }
+                if (other == nm && users == 1 && un->src[0]->type == GGML_TYPE_F32 && ggml_is_contiguous(un->src[0]) && ggml_are_same_shape(un->src[0], nm) &&
+                    ggml_node_has_n_uses(cgraph, j + 1, 1) && mm->op == GGML_OP_MUL_MAT && mm->src[1] == mul && ggml_cuda_int4_converted(mm->src[0]) &&
+                    mm->src[1]->ne[1] * mm->src[1]->ne[2] * mm->src[1]->ne[3] == 1 && mm->src[0]->ne[0] == ggml_nelements(nm) && (mm->src[0]->ne[0] % 256) == 0 &&
+                    (uintptr_t) un->src[0]->data % 16 == 0 && strstr(mm->src[0]->name, "ssm_out")) {
+                    float eps;
+                    memcpy(&eps, node->op_params, sizeof(float));
+                    std::lock_guard<std::mutex> lk(g_int4_hnorm_mu);
+                    g_int4_hnorm[nm] = { (const float *) x->data, (const float *) wt->data, eps };
+                    return 1;
+                }
+                break;
+            }
+        }
+    }
+
+    // silu(a) * b (SWIGLU, or SILU + MUL) feeding a rotated INT4 matmul: applied while the matmul rotates/packs its activations
+    if (node->op == GGML_OP_GLU || node->op == GGML_OP_UNARY) {
+        const ggml_tensor * mm = nullptr;
+        const float * xa = nullptr;
+        const float * xb = nullptr;
+        int extra = 0;
+        ggml_cuda_int4_hnorm hn = {};
+        bool hn_used = false;
+        if (node->op == GGML_OP_GLU) {
+            if (ggml_get_glu_op(node) == GGML_GLU_OP_SWIGLU && node->src[1] && ggml_get_op_params_i32(node, 1) == 0 && i + 1 < cgraph->n_nodes &&
+                node->src[0]->type == GGML_TYPE_F32 && node->src[1]->type == GGML_TYPE_F32 && ggml_is_contiguous(node->src[0]) &&
+                ggml_is_contiguous(node->src[1]) && ggml_are_same_shape(node->src[0], node->src[1]) && ggml_node_has_n_uses(cgraph, i, 1)) {
+                mm = cgraph->nodes[i + 1];
+                xa = (const float *) node->src[0]->data;
+                xb = (const float *) node->src[1]->data;
+                extra = 1;
+                if (mm->src[1] != node) {
+                    mm = nullptr;
+                }
+            }
+        } else if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_UNARY, GGML_OP_MUL }, { GGML_UNARY_OP_SILU }) && i + 2 < cgraph->n_nodes) {
+            const ggml_tensor * mul   = cgraph->nodes[i + 1];
+            const ggml_tensor * other = mul->src[0] == node ? mul->src[1] : mul->src[0];
+            if (node->src[0]->type == GGML_TYPE_F32 && other->type == GGML_TYPE_F32 && ggml_is_contiguous(node->src[0]) && ggml_is_contiguous(other) &&
+                ggml_are_same_shape(node->src[0], other) && ggml_node_has_n_uses(cgraph, i + 1, 1)) {
+                mm = cgraph->nodes[i + 2];
+                xa = (const float *) node->src[0]->data;
+                xb = (const float *) other->data;
+                extra = 2;
+                {
+                    std::lock_guard<std::mutex> lk(g_int4_hnorm_mu);
+                    auto it = g_int4_hnorm.find(other);
+                    if (it != g_int4_hnorm.end()) {
+                        hn = it->second;
+                        hn_used = true;
+                        xb = it->second.x;
+                    }
+                }
+                if (mm->op == GGML_OP_RESHAPE && mm->src[0] == mul && i + 3 < cgraph->n_nodes) {
+                    mul = mm;
+                    mm = cgraph->nodes[i + 3];
+                    extra = 3; // the GDN output goes through a reshape before ssm_out
+                }
+                if (mm->src[1] != mul) {
+                    mm = nullptr;
+                }
+            }
+        }
+        if (mm && mm->op == GGML_OP_MUL_MAT && ggml_cuda_int4_converted(mm->src[0]) &&
+            mm->src[1]->ne[1] * mm->src[1]->ne[2] * mm->src[1]->ne[3] <= MMVQ_MAX_BATCH_SIZE) {
+            // decode: silu(a) * b folded into the matvec's rotation, residual add into its epilogue
+            const float * res = nullptr;
+            ggml_tensor * add = nullptr;
+            const ggml_tensor * res_t = nullptr;
+            const int r = ggml_cuda_int4_residual_add(cgraph, i + extra, &res, &add, &res_t);
+            ggml_cuda_mm_fusion_args_host fusion_args;
+            fusion_args.x_bias = r ? res_t : nullptr;
+            ggml_cuda_int4_matvec(*cuda_ctx, mm->src[0], mm->src[1], r ? add : cgraph->nodes[i + extra], r ? &fusion_args : nullptr, xa, xb,
+                                  hn_used ? 3 : 1, 256, hn.w, hn.eps);
+            return extra + r;
+        }
+        GGML_ASSERT(!hn_used && "the per-head norm was skipped on the promise that this matvec applies it");
+        if (mm && mm->op == GGML_OP_MUL_MAT && ggml_cuda_int4_converted(mm->src[0]) &&
+            mm->src[1]->ne[1] * mm->src[1]->ne[2] * mm->src[1]->ne[3] > MMVQ_MAX_BATCH_SIZE) {
+            const float * res = nullptr;
+            ggml_tensor * add = nullptr;
+            const int r = ggml_cuda_int4_residual_add(cgraph, i + extra, &res, &add);
+            if (ggml_cuda_int4_mul_mat(*cuda_ctx, mm->src[0], mm->src[1], r ? add : cgraph->nodes[i + extra], xa, xb, r ? res : nullptr)) {
+                return extra + r;
+            }
+        }
+    }
+
+    // rotated INT4 GEMM (prompt processing) followed by a residual add
+    if (node->op == GGML_OP_MUL_MAT && ggml_cuda_int4_converted(node->src[0]) &&
+        node->src[1]->type == GGML_TYPE_F32 && node->src[1]->ne[1] * node->src[1]->ne[2] * node->src[1]->ne[3] > MMVQ_MAX_BATCH_SIZE) {
+        const float * res = nullptr;
+        ggml_tensor * add = nullptr;
+        const int r = ggml_cuda_int4_residual_add(cgraph, i, &res, &add);
+        if (r && ggml_cuda_int4_mul_mat(*cuda_ctx, node->src[0], node->src[1], add, nullptr, nullptr, res)) {
+            return r;
+        }
+    }
+
+    // RMS norm * weight whose result feeds a rotated INT4 matvec (decode): norm + rotation + quantization in one kernel
+    if (node->op == GGML_OP_RMS_NORM && ggml_cuda_can_fuse(cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_MUL }, {})) {
+        const ggml_tensor * mulx = cgraph->nodes[i + 1];
+        bool feeds_int4 = false;
+        for (int j = i + 2; j < cgraph->n_nodes && j < i + 30 && !feeds_int4; j++) {
+            const ggml_tensor * c = cgraph->nodes[j];
+            feeds_int4 = c->op == GGML_OP_MUL_MAT && c->src[1] == mulx && ggml_cuda_int4_converted(c->src[0]) &&
+                         c->src[1]->ne[1] * c->src[1]->ne[2] * c->src[1]->ne[3] <= MMVQ_MAX_BATCH_SIZE;
+        }
+        // a MUL with a q8_1 scratch (ggml_cuda_convert_add_scratch) must be computed by the norm kernel that fills it
+        if (feeds_int4 && mulx->extra == nullptr && ggml_cuda_int4_rmsnorm_rot(*cuda_ctx, node, mulx)) {
+            return 1;
+        }
+    }
+
+    return -1;
+}
+
 int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
     if (int n = ggml_cuda_try_fuse_inkling2(cuda_ctx, cgraph, i)) {
         return n;
@@ -2486,6 +2734,13 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
         return fused_node_count - 1;
     }
 
+    {
+        const int n_int4 = ggml_cuda_try_fuse_int4(cuda_ctx, cgraph, i);
+        if (n_int4 >= 0) {
+            return n_int4;
+        }
+    }
+
     if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ROPE, GGML_OP_VIEW, GGML_OP_SET_ROWS }, {})) {
         ggml_cuda_op_rms_norm_mul_rope_fused(*cuda_ctx, node, cgraph->nodes[i + 1], cgraph->nodes[i + 2], cgraph->nodes[i + 4]);
         return 4;
@@ -2572,6 +2827,51 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
     return 0;
 }
 
+// the INT4 fusions above read the inputs of skipped nodes (and the matvec in-kernel rotation reads its activations) while they write the
+// matmul or residual-add output: keep those inputs allocated until that output is written, so the allocator cannot place it on top of them.
+// Structural matches only, so that the graph topology does not depend on the batch size.
+static void ggml_cuda_int4_add_alloc_deps(ggml_cgraph * cgraph, ggml_backend_graph_optimize_params * params) {
+    for (int i = 0; i < cgraph->n_nodes; ++i) {
+        ggml_tensor * mm = cgraph->nodes[i];
+        if (mm->op != GGML_OP_MUL_MAT || !ggml_cuda_int4_rotated(mm->src[0])) {
+            continue;
+        }
+        ggml_tensor * until = mm;
+        for (int j = i + 1; j < cgraph->n_nodes && j <= i + 2; ++j) {
+            ggml_tensor * n = cgraph->nodes[j];
+            if (n->op == GGML_OP_RESHAPE && n->src[0] == mm) {
+                continue;
+            }
+            if (n->op == GGML_OP_ADD) {
+                until = n;
+            }
+            break;
+        }
+        ggml_tensor * keep[4] = { mm->src[1], nullptr, nullptr, nullptr };
+        int n_keep = 1;
+        ggml_tensor * x = mm->src[1]->op == GGML_OP_RESHAPE ? mm->src[1]->src[0] : mm->src[1];
+        if (x->op == GGML_OP_GLU) {
+            keep[n_keep++] = x->src[0];
+            if (x->src[1]) {
+                keep[n_keep++] = x->src[1];
+            }
+        } else if (x->op == GGML_OP_MUL && (x->src[0]->op == GGML_OP_UNARY || x->src[1]->op == GGML_OP_UNARY)) {
+            for (int s = 0; s < 2; ++s) {
+                ggml_tensor * t = x->src[s];
+                if (t->op == GGML_OP_UNARY) {
+                    t = t->src[0]->op == GGML_OP_CONT ? t->src[0]->src[0] : t->src[0];       // silu(z), or sigmoid(cont(gate view))
+                } else if (t->op == GGML_OP_MUL && (t->src[0]->op == GGML_OP_RMS_NORM || t->src[1]->op == GGML_OP_RMS_NORM)) {
+                    t = (t->src[0]->op == GGML_OP_RMS_NORM ? t->src[0] : t->src[1])->src[0]; // RMS norm * weight: its input
+                }
+                keep[n_keep++] = t;
+            }
+        }
+        for (int k = 0; k < n_keep; ++k) {
+            params->add_alloc_dep(params->user_data, keep[k], until);
+        }
+    }
+}
+
 void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, ggml_backend_graph_optimize_params * params) {
     auto add_alloc_deps = [&](size_t start, size_t last_node) {
 
@@ -2591,6 +2891,7 @@ void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx, ggml_
         ggml_cuda_gather_ssm_conv_state(cgraph, i, params);
         ggml_cuda_gather_gdn_prologue(cgraph, i, params);
     }
+    ggml_cuda_int4_add_alloc_deps(cgraph, params);
     for (int i = 0; i + 5 < cgraph->n_nodes; ++i) {
         if (cgraph->nodes[i]->op != GGML_OP_MUL_MAT_ID) {
             continue;
@@ -2793,7 +3094,7 @@ void ggml_cuda_convert_add_scratch(ggml_cgraph * cgraph, ggml_backend_graph_opti
         }
         const ggml_tensor * src0 = node->src[0];
         const ggml_tensor * src1 = node->src[1];
-        if (!ggml_is_quantized(src0->type) || !ggml_is_contiguous(src1)) {
+        if (!ggml_is_quantized(src0->type) || !ggml_is_contiguous(src1) || ggml_cuda_int4_rotated(src0)) {
             continue;
         }
         auto it = producers.find(ggml_cuda_convert_producer(src1));
