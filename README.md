@@ -34,7 +34,8 @@ The `qwen38-port` branch is an independent port. It is **not affiliated with or 
 | `5e851d6` and earlier | Sachin Mahesh's fork, unchanged |
 | Nov 2026 commits | The first port, onto llama.cpp `f8caa5e` (Nov 19), kept in the history |
 | Move to upstream llama.cpp 557d166 | The source of official llama.cpp at `557d166`, as a snapshot (upstream's own history lives in [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp)) |
-| Port the RDNA3 INT4 speed path onto 557d166 | The port: 25 files, about 4,300 added lines, the same change as the standalone patch |
+| Port the RDNA3 INT4 speed path onto 557d166 | The port: 25 files, about 4,300 added lines |
+| Fix issues found in review | Four small fixes from a review: the launch scripts no longer force the INT4 path on (the loader turns it on only for rotated INT4 files), no double rotation when `GGML_INT4_INPLACE=0`, a per-thread fusion cache, and a check on the fused activation type. Together with the port commit, the same change as the standalone patch |
 | ci: adapt upstream workflows to this fork | Removes three workflows that cannot run here and moves the Python type check to a GitHub-hosted runner |
 | Add port README and setup guide | This section, [`docs/rdna3-int4/SETUP.md`](docs/rdna3-int4/SETUP.md) and the patch file |
 
@@ -81,7 +82,7 @@ The port was prepared without access to an AMD GPU:
   - The head-cache tool builds, and the quantization tools work with the newer GGUF Python library.
   - The GPTQ maths tests pass, and with default options the GPTQ script reproduces the original script's output bit for bit.
   - The preflight and verification scripts pass their tests against stand-in tools.
-  - The patch applies cleanly to a fresh `557d166` checkout, and this branch's port commit is the result.
+  - The patch applies cleanly to a fresh `557d166` checkout, and this branch's port and review-fix commits together are the result.
 - **Not done:** any GPU run. Speed, output correctness, and whether each fused kernel fires on the real model graph are unverified. `test-backend-ops` (SETUP.md step 2) and `verify.sh` (step 5) are how to check them; `verify.sh --switches` times each remaining speedup on its own. If you run them, results are welcome as an [issue](https://github.com/22Caught/llama.cpp-rdna3-int4/issues).
 
 ## How this was made

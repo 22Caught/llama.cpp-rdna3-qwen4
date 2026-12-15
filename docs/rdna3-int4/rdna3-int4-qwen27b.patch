@@ -1,4 +1,4 @@
-From 69dc2f7086a3e6a76f424d97b4ef66901e8df5d0 Mon Sep 17 00:00:00 2001
+From b71dc45de5e04098ac5409a7b845c37530a9364c Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 15 Dec 2026 14:09:25 -0500
 Subject: [PATCH] rdna3 int4: port the remaining speed path onto llama.cpp
@@ -19,29 +19,29 @@ Assisted-by: Claude
  conversion/qwen.py                            |    4 +-
  examples/rdna3-int4/preflight.sh              |  342 ++++
  examples/rdna3-int4/quantize_head.cpp         |   35 +
- examples/rdna3-int4/run.sh                    |   21 +
+ examples/rdna3-int4/run.sh                    |   23 +
  examples/rdna3-int4/serve.sh                  |   11 +
  examples/rdna3-int4/verify.sh                 |  394 +++++
  ggml/src/ggml-cuda/fattn-rdna3.cu             |  293 ++++
  ggml/src/ggml-cuda/fattn-rdna3.cuh            |    6 +
  ggml/src/ggml-cuda/fattn.cu                   |    4 +
- ggml/src/ggml-cuda/fusion.cu                  |  303 +++-
+ ggml/src/ggml-cuda/fusion.cu                  |  299 +++-
  ggml/src/ggml-cuda/fusion.cuh                 |    3 +
  ggml/src/ggml-cuda/gated_delta_net.cu         |  455 +++++
  ggml/src/ggml-cuda/ggml-cuda.cu               |    5 +
- ggml/src/ggml-cuda/int4-wmma.cu               | 1483 +++++++++++++++++
- ggml/src/ggml-cuda/int4-wmma.cuh              |   39 +
+ ggml/src/ggml-cuda/int4-wmma.cu               | 1487 +++++++++++++++++
+ ggml/src/ggml-cuda/int4-wmma.cuh              |   43 +
  ggml/src/ggml-cuda/mm-skinny-rdna3.cu         |  125 ++
  ggml/src/ggml-cuda/mm-skinny-rdna3.cuh        |    6 +
- ggml/src/ggml-cuda/mm.cu                      |   48 +-
- ggml/src/ggml-cuda/mmvq.cu                    |   18 +-
+ ggml/src/ggml-cuda/mm.cu                      |   50 +-
+ ggml/src/ggml-cuda/mmvq.cu                    |   19 +-
  src/llama-model-loader.cpp                    |    9 +
  tools/rdna3-int4-quant/gptq_layerwise.py      |  286 ++++
  tools/rdna3-int4-quant/head_offset.py         |   20 +
  tools/rdna3-int4-quant/make_pairs.py          |  134 ++
  tools/rdna3-int4-quant/mix_calib.py           |  104 ++
  .../rdna3-int4-quant/rotate_quantize_split.py |  127 ++
- 25 files changed, 4270 insertions(+), 5 deletions(-)
+ 25 files changed, 4279 insertions(+), 5 deletions(-)
  create mode 100755 examples/rdna3-int4/preflight.sh
  create mode 100644 examples/rdna3-int4/quantize_head.cpp
  create mode 100755 examples/rdna3-int4/run.sh
@@ -472,10 +472,10 @@ index 00000000..2c594a5f
 +}
 diff --git a/examples/rdna3-int4/run.sh b/examples/rdna3-int4/run.sh
 new file mode 100755
-index 00000000..3ad14b77
+index 00000000..73a9b992
 --- /dev/null
 +++ b/examples/rdna3-int4/run.sh
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,23 @@
 +#!/usr/bin/env bash
 +set -euo pipefail
 +: "${INT4_BIN:?Set INT4_BIN to the directory containing the built llama tools}"
@@ -488,7 +488,9 @@ index 00000000..3ad14b77
 +    *) echo "Unsupported tool: $tool" >&2; exit 2 ;;
 +esac
 +export HIP_VISIBLE_DEVICES="${HIP_VISIBLE_DEVICES:-0}"
-+export GGML_INT4=3 GGML_INT4_INPLACE=1 GGML_INT4_27B_ROWS=4
++# GGML_INT4 is left to the model loader: it turns the INT4 path on (GGML_INT4=3) only for files tagged as rotated INT4, so a
++# standard GGUF started through this script runs normally; set GGML_INT4=0 to force the path off
++export GGML_INT4_INPLACE=1 GGML_INT4_27B_ROWS=4
 +export GGML_INT4_PREFILL="${GGML_INT4_PREFILL:-fast}"
 +if [[ -n "${INT4_HEAD:-}" ]]; then
 +    [[ -f "$INT4_HEAD" ]] || { echo "INT4_HEAD file not found: $INT4_HEAD" >&2; exit 2; }
@@ -1248,7 +1250,7 @@ index 718f40b9..3f8fa983 100644
          case BEST_FATTN_KERNEL_NONE:
              GGML_ABORT("fatal error");
 diff --git a/ggml/src/ggml-cuda/fusion.cu b/ggml/src/ggml-cuda/fusion.cu
-index 1a7b15f4..27215735 100644
+index 1a7b15f4..878c2a05 100644
 --- a/ggml/src/ggml-cuda/fusion.cu
 +++ b/ggml/src/ggml-cuda/fusion.cu
 @@ -7,6 +7,7 @@
@@ -1259,15 +1261,7 @@ index 1a7b15f4..27215735 100644
  #include "mm.cuh"
  #include "mmq-few.cuh"
  #include "mmvf.cuh"
-@@ -24,6 +25,7 @@
- #include <algorithm>
- #include <cstring>
- #include <initializer_list>
-+#include <mutex>
- #include <unordered_map>
- 
- // the weight scale forms that the fused gate/up/GLU kernels apply: per-tensor or per-expert, NVFP4 (mmvq/mmq) or F8 (mmvf)
-@@ -48,6 +50,11 @@ static bool ggml_cuda_should_fuse_mul_mat(const ggml_tensor * ffn_up,
+@@ -48,6 +49,11 @@ static bool ggml_cuda_should_fuse_mul_mat(const ggml_tensor * ffn_up,
      const bool is_mul_mat     = ffn_up->op == GGML_OP_MUL_MAT     && ffn_gate->op == GGML_OP_MUL_MAT     && glu->op == GGML_OP_GLU;
      const bool is_mul_mat_id  = ffn_up->op == GGML_OP_MUL_MAT_ID  && ffn_gate->op == GGML_OP_MUL_MAT_ID  && glu->op == GGML_OP_GLU;
  
@@ -1279,7 +1273,7 @@ index 1a7b15f4..27215735 100644
      GGML_ASSERT(ffn_up && ffn_gate && glu);
  
      if (!is_mul_mat && !is_mul_mat_id) {
-@@ -162,6 +169,11 @@ bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor) {
+@@ -162,6 +168,11 @@ bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor) {
                                     ggml_nbytes(src0) != ggml_backend_buffer_get_alloc_size(src0->buffer, src0) &&
                                     src0->view_src;
  
@@ -1291,7 +1285,7 @@ index 1a7b15f4..27215735 100644
      const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
      bool use_mul_mat_vec_q = ggml_cuda_should_use_mmvq(src0->type, cc, src1->ne[1]) && !bad_padding_clear &&
                               (src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_BF16) &&
-@@ -1993,6 +2005,242 @@ static int ggml_cuda_try_fuse_hc_weights(ggml_backend_cuda_context * cuda_ctx, g
+@@ -1993,6 +2004,239 @@ static int ggml_cuda_try_fuse_hc_weights(ggml_backend_cuda_context * cuda_ctx, g
  }
  
  // try and fuse nodes and return the number of nodes to skip
@@ -1331,17 +1325,16 @@ index 1a7b15f4..27215735 100644
 +    return extra;
 +}
 +
-+// GDN per-head RMS norm * weight outputs that the ssm_out matvec applies inside its rotation instead (the norm nodes are skipped)
++// GDN per-head RMS norm * weight outputs that the ssm_out matvec applies inside its rotation instead (the norm nodes are skipped).
++// Registered and consumed while one graph is evaluated, which happens on one thread; other contexts may evaluate on other threads.
 +struct ggml_cuda_int4_hnorm {
 +    const float * x;
 +    const float * w;
 +    float         eps;
 +};
-+static std::mutex g_int4_hnorm_mu;
-+static std::unordered_map<const ggml_tensor *, ggml_cuda_int4_hnorm> g_int4_hnorm;
++static thread_local std::unordered_map<const ggml_tensor *, ggml_cuda_int4_hnorm> g_int4_hnorm;
 +
 +void ggml_cuda_fusion_int4_reset() {
-+    std::lock_guard<std::mutex> lk(g_int4_hnorm_mu);
 +    g_int4_hnorm.clear();
 +}
 +
@@ -1420,7 +1413,6 @@ index 1a7b15f4..27215735 100644
 +                    (uintptr_t) un->src[0]->data % 16 == 0 && strstr(mm->src[0]->name, "ssm_out")) {
 +                    float eps;
 +                    memcpy(&eps, node->op_params, sizeof(float));
-+                    std::lock_guard<std::mutex> lk(g_int4_hnorm_mu);
 +                    g_int4_hnorm[nm] = { (const float *) x->data, (const float *) wt->data, eps };
 +                    return 1;
 +                }
@@ -1459,7 +1451,6 @@ index 1a7b15f4..27215735 100644
 +                xb = (const float *) other->data;
 +                extra = 2;
 +                {
-+                    std::lock_guard<std::mutex> lk(g_int4_hnorm_mu);
 +                    auto it = g_int4_hnorm.find(other);
 +                    if (it != g_int4_hnorm.end()) {
 +                        hn = it->second;
@@ -1534,7 +1525,7 @@ index 1a7b15f4..27215735 100644
  int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
      if (int n = ggml_cuda_try_fuse_inkling2(cuda_ctx, cgraph, i)) {
          return n;
-@@ -2486,6 +2734,13 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -2486,6 +2730,13 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
          return fused_node_count - 1;
      }
  
@@ -1548,7 +1539,7 @@ index 1a7b15f4..27215735 100644
      if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ROPE, GGML_OP_VIEW, GGML_OP_SET_ROWS }, {})) {
          ggml_cuda_op_rms_norm_mul_rope_fused(*cuda_ctx, node, cgraph->nodes[i + 1], cgraph->nodes[i + 2], cgraph->nodes[i + 4]);
          return 4;
-@@ -2572,6 +2827,51 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -2572,6 +2823,51 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
      return 0;
  }
  
@@ -1600,7 +1591,7 @@ index 1a7b15f4..27215735 100644
  void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, ggml_backend_graph_optimize_params * params) {
      auto add_alloc_deps = [&](size_t start, size_t last_node) {
  
-@@ -2591,6 +2891,7 @@ void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx, ggml_
+@@ -2591,6 +2887,7 @@ void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx, ggml_
          ggml_cuda_gather_ssm_conv_state(cgraph, i, params);
          ggml_cuda_gather_gdn_prologue(cgraph, i, params);
      }
@@ -1608,7 +1599,7 @@ index 1a7b15f4..27215735 100644
      for (int i = 0; i + 5 < cgraph->n_nodes; ++i) {
          if (cgraph->nodes[i]->op != GGML_OP_MUL_MAT_ID) {
              continue;
-@@ -2793,7 +3094,7 @@ void ggml_cuda_convert_add_scratch(ggml_cgraph * cgraph, ggml_backend_graph_opti
+@@ -2793,7 +3090,7 @@ void ggml_cuda_convert_add_scratch(ggml_cgraph * cgraph, ggml_backend_graph_opti
          }
          const ggml_tensor * src0 = node->src[0];
          const ggml_tensor * src1 = node->src[1];
@@ -2144,10 +2135,10 @@ index 37b41338..00d77762 100644
      const void * graph_key = nullptr;
 diff --git a/ggml/src/ggml-cuda/int4-wmma.cu b/ggml/src/ggml-cuda/int4-wmma.cu
 new file mode 100644
-index 00000000..bc22ec88
+index 00000000..42a2e46d
 --- /dev/null
 +++ b/ggml/src/ggml-cuda/int4-wmma.cu
-@@ -0,0 +1,1483 @@
+@@ -0,0 +1,1487 @@
 +// INT4 activations x symmetric-INT4 weights on RDNA3 WMMA (v_wmma_i32_16x16x16_iu4), opt-in and experimental.
 +//
 +//   GGML_INT4=1   Q4_0 "blk.*" weights are stored rotated (see scripts/rotate_quantize.py): every matmul with them first rotates the
@@ -2166,6 +2157,10 @@ index 00000000..bc22ec88
 +#include "int4-wmma.cuh"
 +#include "unary.cuh"
 +#include "common-math.cuh"
++
++static thread_local bool g_int4_prerotated = false;
++void ggml_cuda_int4_set_prerotated(bool prerotated) { g_int4_prerotated = prerotated; }
++bool ggml_cuda_int4_prerotated() { return g_int4_prerotated; }
 +
 +#if defined(GGML_USE_HIP)
 +
@@ -3633,10 +3628,10 @@ index 00000000..bc22ec88
 +#endif
 diff --git a/ggml/src/ggml-cuda/int4-wmma.cuh b/ggml/src/ggml-cuda/int4-wmma.cuh
 new file mode 100644
-index 00000000..c40cd9ce
+index 00000000..27e52a70
 --- /dev/null
 +++ b/ggml/src/ggml-cuda/int4-wmma.cuh
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,43 @@
 +#pragma once
 +// INT4 activations x symmetric-INT4 weights on RDNA3 WMMA (opt-in, experimental).  See int4-wmma.cu.
 +#include "common-context.cuh"
@@ -3658,6 +3653,10 @@ index 00000000..c40cd9ce
 +// ggml_cuda_int4_fused_ok tells whether src1 qualifies; the caller must then use ggml_cuda_mul_mat_vec_q directly.
 +bool ggml_cuda_int4_fused_ok(const ggml_tensor * src1);
 +void ggml_cuda_int4_rot_q8_1(const ggml_tensor * src1, void * q8_1, cudaStream_t stream);
++
++// set while the matmul wrapper runs the regular path on activations it has already rotated (this thread only)
++void ggml_cuda_int4_set_prerotated(bool prerotated);
++bool ggml_cuda_int4_prerotated();
 +
 +// ---- single-copy weights (GGML_INT4_INPLACE, default on) --------------------------------------------------------------------
 +// The repacked layout (int4 K-slices + fixed-point u16 scales) has exactly the byte size of the Q4_0 tensor, so a rotated weight is
@@ -3820,7 +3819,7 @@ index 00000000..c3a3bbe9
 +// one-kernel bf16 x f32 -> f32 matmul for skinny weights (M <= 32 or M == 48) on RDNA3 prompt processing (more than 8 tokens); false when not applicable
 +bool ggml_cuda_mul_mat_skinny_rdna3(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
 diff --git a/ggml/src/ggml-cuda/mm.cu b/ggml/src/ggml-cuda/mm.cu
-index ab739452..6a4fc514 100644
+index ab739452..edf0df87 100644
 --- a/ggml/src/ggml-cuda/mm.cu
 +++ b/ggml/src/ggml-cuda/mm.cu
 @@ -1,6 +1,8 @@
@@ -3832,7 +3831,7 @@ index ab739452..6a4fc514 100644
  #include "convert.cuh"
  #include "fp8.cuh"
  #include "fusion.cuh"
-@@ -431,9 +433,53 @@ static bool ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml
+@@ -431,9 +433,55 @@ static bool ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml
      }
  }
  
@@ -3875,7 +3874,9 @@ index ab739452..6a4fc514 100644
 +    src1_rot.extra = nullptr;
 +    ggml_tensor * saved = dst->src[1];
 +    dst->src[1] = &src1_rot;
++    ggml_cuda_int4_set_prerotated(true);
 +    const bool folded = ggml_cuda_mul_mat_core(ctx, src0, &src1_rot, dst);
++    ggml_cuda_int4_set_prerotated(false);
 +    dst->src[1] = saved;
 +    return folded;
 +}
@@ -3888,7 +3889,7 @@ index ab739452..6a4fc514 100644
  
      if (ggml_cuda_op_mul_mat_use_fwht(dst) && ggml_cuda_op_fwht(ctx, src1, dst)) {
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 6271e851..74c15780 100644
+index 6271e851..182f61f6 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
 @@ -8,6 +8,7 @@
@@ -3899,7 +3900,7 @@ index 6271e851..74c15780 100644
  #include "unary.cuh"
  #include "vecdotq.cuh"
  
-@@ -1660,6 +1661,13 @@ void ggml_cuda_mul_mat_vec_q(
+@@ -1660,6 +1661,14 @@ void ggml_cuda_mul_mat_vec_q(
      GGML_ASSERT(        dst->type  == GGML_TYPE_F32 || dst->type  == GGML_TYPE_BF16);
      GGML_ASSERT(!ids || ids->type  == GGML_TYPE_I32); // Optional, used for batched GGML_MUL_MAT_ID.
  
@@ -3908,12 +3909,13 @@ index 6271e851..74c15780 100644
 +        ggml_cuda_int4_matvec(ctx, src0, src1, dst, fusion);
 +        return;
 +    }
-+    const bool int4_rot = !ids && ggml_cuda_int4_rotated(src0);
++    // the activations still need the rotation, unless the matmul wrapper has rotated them already
++    const bool int4_rot = !ids && ggml_cuda_int4_rotated(src0) && !ggml_cuda_int4_prerotated();
 +
      GGML_TENSOR_BINARY_OP_LOCALS;
  
      cudaStream_t stream = ctx.stream();
-@@ -1750,14 +1758,20 @@ void ggml_cuda_mul_mat_vec_q(
+@@ -1750,14 +1759,20 @@ void ggml_cuda_mul_mat_vec_q(
  
      const int64_t ne10_padded = GGML_PAD(ne10, MATRIX_ROW_PADDING);
      // [TAG_CONVERT_SCRATCH] the producer of src1 may have written the q8_1 rows already

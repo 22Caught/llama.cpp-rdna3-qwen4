@@ -17,6 +17,10 @@
 #include "unary.cuh"
 #include "common-math.cuh"
 
+static thread_local bool g_int4_prerotated = false;
+void ggml_cuda_int4_set_prerotated(bool prerotated) { g_int4_prerotated = prerotated; }
+bool ggml_cuda_int4_prerotated() { return g_int4_prerotated; }
+
 #if defined(GGML_USE_HIP)
 
 #include <cstdlib>

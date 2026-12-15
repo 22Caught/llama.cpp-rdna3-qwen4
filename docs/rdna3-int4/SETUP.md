@@ -163,7 +163,7 @@ The fork's published SHA-256 for this file only matches if your GGUF is byte-ide
 
 ## Step 5: Benchmark, check quality, serve
 
-The launcher sets all the fork's switches (INT4 path, fast prefill, four-row matvecs, head cache). Point it at your files once per shell:
+The launcher sets the fork's switches (fast prefill, four-row matvecs, head cache); the model loader turns the INT4 path on by itself, only for rotated INT4 files, so a standard GGUF started through the scripts runs normally. Point it at your files once per shell:
 
 ```bash
 export INT4_BIN="$PWD/build-rdna3/bin"
@@ -347,7 +347,7 @@ The fork branched from llama.cpp on Aug 3, 2026; this version sits on llama.cpp 
 | INT4 matmul entry | Moved into upstream's new matmul file; the fused gate/up paths stay guarded | Upstream split its main GPU file |
 | Pre-converted activations | Rotated INT4 weights never read upstream's new q8_1 rows from the norm kernel | Those rows are not rotated, so they would give wrong output |
 | INT4 fusion lifetimes | The INT4 decode fusions register their inputs with upstream's new allocation-dependency hook | The allocator could otherwise place an output on top of an input the kernel still reads |
-| Gated-delta-net prefill | The fork's chunked kernel also runs with speculative-decoding replay (it replays the pending tokens first, as upstream's own chunked kernel does), steps aside where upstream's chunked kernel runs, and writes the right place for several sequences longer than 1,024 tokens | N-gram speculative decoding turns replay on; the old layout would have mixed up outputs in multi-slot serving |
+| Gated-delta-net prefill | The fork's chunked kernel also runs with speculative-decoding replay (it replays the pending tokens first, as upstream's own chunked kernel does), steps aside where upstream's chunked kernel runs, and writes the right place for several sequences longer than 1,024 tokens | Speculative decoding with a draft model or MTP turns replay on (n-gram drafting does not); the old layout would have mixed up outputs only when one batch held several sequences of more than 1,024 tokens each, which needs a batch size above 2,048 |
 | Skinny matmul | Kept for prefill only | Decode uses upstream's bf16 matvec, which does the same |
 | Flash attention | RDNA3 kernel steps aside for upstream's sparse-attention input | It does not support that input |
 | INT4 matvec | Asserts on fusions it cannot do (clamped GLU, shared experts, other GLU types) | Fails loudly instead of computing wrong results |

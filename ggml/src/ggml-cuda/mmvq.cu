@@ -1666,7 +1666,8 @@ void ggml_cuda_mul_mat_vec_q(
         ggml_cuda_int4_matvec(ctx, src0, src1, dst, fusion);
         return;
     }
-    const bool int4_rot = !ids && ggml_cuda_int4_rotated(src0);
+    // the activations still need the rotation, unless the matmul wrapper has rotated them already
+    const bool int4_rot = !ids && ggml_cuda_int4_rotated(src0) && !ggml_cuda_int4_prerotated();
 
     GGML_TENSOR_BINARY_OP_LOCALS;
 

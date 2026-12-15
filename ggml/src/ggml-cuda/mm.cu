@@ -472,7 +472,9 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
     src1_rot.extra = nullptr;
     ggml_tensor * saved = dst->src[1];
     dst->src[1] = &src1_rot;
+    ggml_cuda_int4_set_prerotated(true);
     const bool folded = ggml_cuda_mul_mat_core(ctx, src0, &src1_rot, dst);
+    ggml_cuda_int4_set_prerotated(false);
     dst->src[1] = saved;
     return folded;
 }

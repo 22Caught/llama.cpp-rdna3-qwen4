@@ -25,7 +25,6 @@
 #include <algorithm>
 #include <cstring>
 #include <initializer_list>
-#include <mutex>
 #include <unordered_map>
 
 // the weight scale forms that the fused gate/up/GLU kernels apply: per-tensor or per-expert, NVFP4 (mmvq/mmq) or F8 (mmvf)
@@ -2041,17 +2040,16 @@ static int ggml_cuda_int4_residual_add(const ggml_cgraph * cgraph, int mm_idx, c
     return extra;
 }
 
-// GDN per-head RMS norm * weight outputs that the ssm_out matvec applies inside its rotation instead (the norm nodes are skipped)
+// GDN per-head RMS norm * weight outputs that the ssm_out matvec applies inside its rotation instead (the norm nodes are skipped).
+// Registered and consumed while one graph is evaluated, which happens on one thread; other contexts may evaluate on other threads.
 struct ggml_cuda_int4_hnorm {
     const float * x;
     const float * w;
     float         eps;
 };
-static std::mutex g_int4_hnorm_mu;
-static std::unordered_map<const ggml_tensor *, ggml_cuda_int4_hnorm> g_int4_hnorm;
+static thread_local std::unordered_map<const ggml_tensor *, ggml_cuda_int4_hnorm> g_int4_hnorm;
 
 void ggml_cuda_fusion_int4_reset() {
-    std::lock_guard<std::mutex> lk(g_int4_hnorm_mu);
     g_int4_hnorm.clear();
 }
 
@@ -2130,7 +2128,6 @@ static int ggml_cuda_try_fuse_int4(ggml_backend_cuda_context * cuda_ctx, ggml_cg
                     (uintptr_t) un->src[0]->data % 16 == 0 && strstr(mm->src[0]->name, "ssm_out")) {
                     float eps;
                     memcpy(&eps, node->op_params, sizeof(float));
-                    std::lock_guard<std::mutex> lk(g_int4_hnorm_mu);
                     g_int4_hnorm[nm] = { (const float *) x->data, (const float *) wt->data, eps };
                     return 1;
                 }
@@ -2169,7 +2166,6 @@ static int ggml_cuda_try_fuse_int4(ggml_backend_cuda_context * cuda_ctx, ggml_cg
                 xb = (const float *) other->data;
                 extra = 2;
                 {
-                    std::lock_guard<std::mutex> lk(g_int4_hnorm_mu);
                     auto it = g_int4_hnorm.find(other);
                     if (it != g_int4_hnorm.end()) {
                         hn = it->second;

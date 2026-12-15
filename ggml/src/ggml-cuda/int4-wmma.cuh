@@ -20,6 +20,10 @@ bool ggml_cuda_int4_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor *
 bool ggml_cuda_int4_fused_ok(const ggml_tensor * src1);
 void ggml_cuda_int4_rot_q8_1(const ggml_tensor * src1, void * q8_1, cudaStream_t stream);
 
+// set while the matmul wrapper runs the regular path on activations it has already rotated (this thread only)
+void ggml_cuda_int4_set_prerotated(bool prerotated);
+bool ggml_cuda_int4_prerotated();
+
 // ---- single-copy weights (GGML_INT4_INPLACE, default on) --------------------------------------------------------------------
 // The repacked layout (int4 K-slices + fixed-point u16 scales) has exactly the byte size of the Q4_0 tensor, so a rotated weight is
 // converted IN PLACE the first time a graph that uses it is computed (ggml_cuda_int4_prepare).  A converted tensor is no longer valid

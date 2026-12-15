@@ -10,7 +10,9 @@ case "$tool" in
     *) echo "Unsupported tool: $tool" >&2; exit 2 ;;
 esac
 export HIP_VISIBLE_DEVICES="${HIP_VISIBLE_DEVICES:-0}"
-export GGML_INT4=3 GGML_INT4_INPLACE=1 GGML_INT4_27B_ROWS=4
+# GGML_INT4 is left to the model loader: it turns the INT4 path on (GGML_INT4=3) only for files tagged as rotated INT4, so a
+# standard GGUF started through this script runs normally; set GGML_INT4=0 to force the path off
+export GGML_INT4_INPLACE=1 GGML_INT4_27B_ROWS=4
 export GGML_INT4_PREFILL="${GGML_INT4_PREFILL:-fast}"
 if [[ -n "${INT4_HEAD:-}" ]]; then
     [[ -f "$INT4_HEAD" ]] || { echo "INT4_HEAD file not found: $INT4_HEAD" >&2; exit 2; }
