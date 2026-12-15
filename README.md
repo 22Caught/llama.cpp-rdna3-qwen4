@@ -1,6 +1,6 @@
 # RDNA3 INT4 speed path for Qwen3.8-27B, ported to current llama.cpp
 
-This branch, `qwen38-port`, brings **Sachin Mahesh's rotated GPTQ INT4 inference path for the AMD Radeon RX 7900 XT** onto a recent llama.cpp (commit [`557d166`](https://github.com/ggml-org/llama.cpp/commit/557d16642f31c0de2a1781b6b5a2d9ab403e83c3), Dec 15, 2026). It is ready to build, and it comes with a step-by-step setup guide for making the model file and running it. The same change is also included as a single patch, [`docs/rdna3-int4/rdna3-int4-qwen27b.patch`](docs/rdna3-int4/rdna3-int4-qwen27b.patch), for applying to official llama.cpp.
+This branch, `qwen38-port`, brings **Sachin Mahesh's rotated GPTQ INT4 inference path for the AMD Radeon RX 7900 XT** onto a recent llama.cpp (commit [`557d166`](https://github.com/ggml-org/llama.cpp/commit/557d16642f31c0de2a1781b6b5a2d9ab403e83c3), Dec 15, 2026). It is ready to build, and it comes with a step-by-step setup guide for making the model file and running it. The same change is also included as a single patch, [`docs/rdna3-int4/rdna3-int4-qwen27b.patch`](docs/rdna3-int4/rdna3-int4-qwen27b.patch), for applying to official llama.cpp. This is the **December 15, 2026 revision**; see [what changed](#revision-of-december-15-2026).
 
 > **Status: experimental and not yet run on a GPU.** The port compiles for gfx1100 in a syntax check and its Python tools pass their tests, but nobody has measured its speed or output on real hardware yet. Treat every number below as the original author's measurement on his own build, not a result of this port. [What was and was not tested](#what-was-tested).
 
@@ -26,6 +26,33 @@ All of the core ideas, kernels and measurements come from **Sachin Mahesh** ([SI
 His approach stores the weights Hadamard-rotated and GPTQ-quantized to 4 bits, and multiplies them with RDNA3's native INT4 matrix instructions (`v_wmma_i32_16x16x16_iu4`). Many small decode steps are fused into single kernel launches, and dedicated RDNA3 kernels handle the attention and gated-delta-net layers. On his build he reports about 2,000 tokens/s prompt processing and 48-50 tokens/s generation for Qwen3.8-27B on one RX 7900 XT.
 
 The `qwen38-port` branch is an independent port. It is **not affiliated with or endorsed by Sachin Mahesh or the llama.cpp project**. Please report problems with this port in this repository's [issues](https://github.com/22Caught/llama.cpp-rdna3-int4/issues), not to them.
+
+## Revision of December 15, 2026
+
+This is a new revision of the port, dated December 15, 2026. The first revision (November 2026) was built on llama.cpp `f8caa5e` (Nov 19, 2026). This one moves to llama.cpp `557d166` (Dec 15, 2026), takes out the parts that llama.cpp now does itself, and keeps only what it still lacks. The patch went from 37 files and about 5,400 added lines to 25 files and about 4,300. The November revision is kept in this branch's history.
+
+**Taken out, because llama.cpp now does these itself:**
+
+- the one-launch attention q/k norm, RoPE and KV-cache write
+- the gated-delta-net convolution fusion
+- the gated-delta-net decode kernel, with its q/k norm, gate and state-row folds
+- the matvec + residual-add fusion in decode
+- batched input uploads (`GGML_CUDA_BATCH_INPUTS`)
+- the fork's extra gated-delta-net tests (llama.cpp's own tests now cover the same cases)
+
+**Left out for now:** five smaller decode fusions that were built on fork fusions llama.cpp has since replaced (the convolution inside the qkv matvec, the z projection sharing the qkv launch, the alpha/beta projections inside the gated-delta-net kernel, the q/k/v projections in one launch, and the decode attention combine). Bringing them back needs new kernel work. Estimated cost: 3-4% of decode speed.
+
+**Added or changed:**
+
+- The chunked gated-delta-net prefill kernel now works with llama.cpp's new speculative-decoding replay (used with a draft model or MTP, not with n-gram drafting), steps aside where llama.cpp's own chunked kernel runs, and writes the right place when one batch holds several sequences longer than 1,024 tokens.
+- Safeguards for llama.cpp's new features: rotated INT4 weights never receive its new pre-converted activations (they are not rotated, so they would give wrong output), and the INT4 fusions keep their inputs from being overwritten while they still read them.
+- The INT4 matvec stops with an error on fusions it cannot do, instead of computing wrong results, and the RDNA3 attention kernel steps aside for llama.cpp's sparse-attention input.
+- Fixes from a review of this revision: the launch scripts no longer force the INT4 path on (the model loader turns it on only for rotated INT4 files, so ordinary models run normally through the scripts), no double rotation when `GGML_INT4_INPLACE=0`, and a per-thread fusion cache.
+- `verify.sh --switches` times only the speedups that remain.
+
+**Kept from the November revision:** the INT4 WMMA kernels, the RDNA3 prefill attention kernel with Q8 cache support, the small prefill matmul (now for prefill only), the IQ4_XS head cache, the calibration and GPTQ options, the check scripts, and Qwen3.5-4B and 9B support.
+
+**Gained from the newer llama.cpp:** a Q8 attention kernel tuned for RDNA (faster writing with a Q8 cache at long context), faster model loading on ROCm, leaner checkpoints for long conversations, and the fix for a compiler crash with LLVM 21.
 
 ## What this branch contains
 
