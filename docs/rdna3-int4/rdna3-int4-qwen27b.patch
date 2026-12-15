@@ -1,3 +1,64 @@
+From 52bcf80e188830179e799fa9fbe550c1b74be207 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 15 Dec 2026 14:09:25 -0500
+Subject: [PATCH] rdna3 int4: port the remaining speed path onto llama.cpp
+ 557d166
+
+Keeps the INT4 WMMA kernels, the RDNA3 prefill flash attention (with the Q8
+cache), the chunked gated-delta-net prefill kernel, the skinny bf16 prefill
+matmul, the decode prologue/epilogue fusions upstream does not have, the head
+cache, the loader switch and the quantization tools and scripts.
+
+Drops what upstream now does itself: attention prep and the qkv merge, the
+conv-cluster, conv-fold and z-dual fusions, the GDN decode kernel with its
+row, L2 and alpha/beta folds, the matvec residual add, batched input uploads,
+the tile-kernel combine fold and the extra GDN tests.
+
+Assisted-by: Claude
+---
+ conversion/qwen.py                            |    4 +-
+ examples/rdna3-int4/preflight.sh              |  342 ++++
+ examples/rdna3-int4/quantize_head.cpp         |   35 +
+ examples/rdna3-int4/run.sh                    |   23 +
+ examples/rdna3-int4/serve.sh                  |   11 +
+ examples/rdna3-int4/verify.sh                 |  394 +++++
+ ggml/src/ggml-cuda/fattn-rdna3.cu             |  293 ++++
+ ggml/src/ggml-cuda/fattn-rdna3.cuh            |    6 +
+ ggml/src/ggml-cuda/fattn.cu                   |    4 +
+ ggml/src/ggml-cuda/fusion.cu                  |  299 +++-
+ ggml/src/ggml-cuda/fusion.cuh                 |    3 +
+ ggml/src/ggml-cuda/gated_delta_net.cu         |  455 +++++
+ ggml/src/ggml-cuda/ggml-cuda.cu               |    5 +
+ ggml/src/ggml-cuda/int4-wmma.cu               | 1487 +++++++++++++++++
+ ggml/src/ggml-cuda/int4-wmma.cuh              |   43 +
+ ggml/src/ggml-cuda/mm-skinny-rdna3.cu         |  125 ++
+ ggml/src/ggml-cuda/mm-skinny-rdna3.cuh        |    6 +
+ ggml/src/ggml-cuda/mm.cu                      |   50 +-
+ ggml/src/ggml-cuda/mmvq.cu                    |   19 +-
+ src/llama-model-loader.cpp                    |    9 +
+ tools/rdna3-int4-quant/gptq_layerwise.py      |  286 ++++
+ tools/rdna3-int4-quant/head_offset.py         |   20 +
+ tools/rdna3-int4-quant/make_pairs.py          |  134 ++
+ tools/rdna3-int4-quant/mix_calib.py           |  106 ++
+ .../rdna3-int4-quant/rotate_quantize_split.py |  127 ++
+ 25 files changed, 4281 insertions(+), 5 deletions(-)
+ create mode 100755 examples/rdna3-int4/preflight.sh
+ create mode 100644 examples/rdna3-int4/quantize_head.cpp
+ create mode 100755 examples/rdna3-int4/run.sh
+ create mode 100755 examples/rdna3-int4/serve.sh
+ create mode 100755 examples/rdna3-int4/verify.sh
+ create mode 100644 ggml/src/ggml-cuda/fattn-rdna3.cu
+ create mode 100644 ggml/src/ggml-cuda/fattn-rdna3.cuh
+ create mode 100644 ggml/src/ggml-cuda/int4-wmma.cu
+ create mode 100644 ggml/src/ggml-cuda/int4-wmma.cuh
+ create mode 100644 ggml/src/ggml-cuda/mm-skinny-rdna3.cu
+ create mode 100644 ggml/src/ggml-cuda/mm-skinny-rdna3.cuh
+ create mode 100755 tools/rdna3-int4-quant/gptq_layerwise.py
+ create mode 100755 tools/rdna3-int4-quant/head_offset.py
+ create mode 100755 tools/rdna3-int4-quant/make_pairs.py
+ create mode 100755 tools/rdna3-int4-quant/mix_calib.py
+ create mode 100755 tools/rdna3-int4-quant/rotate_quantize_split.py
+
 diff --git a/conversion/qwen.py b/conversion/qwen.py
 index c48f43a3..260b2abd 100644
 --- a/conversion/qwen.py
@@ -4600,3 +4661,6 @@ index 00000000..deb2bba1
 +
 +if __name__ == "__main__":
 +    main()
+-- 
+2.43.0
+
