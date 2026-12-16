@@ -39,16 +39,17 @@ if [[ -n "${QWEN4_PLE:-}" ]]; then
     [[ -f "$QWEN4_PLE" ]] || { echo "n-gram table not found: $QWEN4_PLE" >&2; exit 2; }
     args+=(--ple "$QWEN4_PLE")
 fi
-unset LLAMA_ARG_SPEC_TYPE   # llama.cpp would add it to the choice made here
+# off is llama.cpp's own default, so nothing is passed for it: with an explicit "--spec-type none" a draft file given any other way crashes the
+# server. Settings left in the shell must not turn drafting on or load a second model
+unset LLAMA_ARG_SPEC_TYPE LLAMA_ARG_SPEC_DRAFT_MODEL LLAMA_ARG_SPEC_DRAFT_HF_REPO
 if (( mtp > 0 )); then
     args+=(--spec-type draft-mtp --spec-draft-n-max "$mtp" -ctkd q8_0 -ctvd q8_0)
     if [[ -n "${QWEN4_DRAFT:-}" ]]; then
         [[ -f "$QWEN4_DRAFT" ]] || { echo "MTP file not found: $QWEN4_DRAFT" >&2; exit 2; }
         args+=(-md "$QWEN4_DRAFT" -ngld 99)
     fi
-    echo "MTP speculative decoding: on, $mtp tokens ahead" >&2
+    echo "MTP speculative decoding: on, $mtp tokens ahead (needs an MTP head in the model file, or a separate one in QWEN4_DRAFT)" >&2
 else
-    args+=(--spec-type none)
     echo "MTP speculative decoding: off (QWEN4_MTP=on turns it on)" >&2
     if [[ -n "${QWEN4_DRAFT:-}" ]]; then echo "QWEN4_DRAFT has no effect while QWEN4_MTP is off" >&2; fi
 fi

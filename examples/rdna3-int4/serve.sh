@@ -9,10 +9,12 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # mtp-Qwen3.8-27B-Q4_0.gguf): the model then guesses INT4_MTP_N tokens ahead (default 2) and checks them in one pass. The full model still decides
 # every token. It takes about 1-2 GB of VRAM, so use it with INT4_KV=q8_0. INT4_MTP=off, or leaving it unset, turns it off.
 kv="${INT4_KV:-f16}"
-unset LLAMA_ARG_SPEC_TYPE   # llama.cpp would add it to the choice made here
-spec=(--spec-type none)
+# off is llama.cpp's own default, so nothing is passed for it: with an explicit "--spec-type none" a draft file given any other way crashes the
+# server. Settings left in the shell must not turn drafting on or load a second model
+unset LLAMA_ARG_SPEC_TYPE LLAMA_ARG_SPEC_DRAFT_MODEL LLAMA_ARG_SPEC_DRAFT_HF_REPO
+spec=()
 case "${INT4_MTP:-off}" in
-    off|0|no|false) echo "MTP speculative decoding: off" >&2 ;;
+    off|0|no|false) echo "MTP speculative decoding: off (INT4_MTP=<draft file> turns it on)" >&2 ;;
     *)
         [[ -f "$INT4_MTP" ]] || { echo "INT4_MTP must be the path of an MTP draft file, or off; not found: $INT4_MTP" >&2; exit 2; }
         n="${INT4_MTP_N:-2}"
