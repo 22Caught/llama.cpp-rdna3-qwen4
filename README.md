@@ -138,7 +138,7 @@ llama.cpp's contribution rules allow AI-generated code, but the person submittin
 
 ## License
 
-MIT, see [`LICENSE`](LICENSE). The port modifies llama.cpp (Copyright (c) 2023-2026 The ggml authors) and includes code from Sachin Mahesh's fork, which is distributed under the same MIT license. Qwen3.8-27B is released by the Qwen team under its own license, and no model weights are included here.
+MIT, see [`LICENSE`](LICENSE). The port modifies llama.cpp (Copyright (c) 2023-2026 The ggml authors) and includes code from Sachin Mahesh's fork, which is distributed under the same MIT license. Qwen3.8-27B is released by the Qwen team under Apache 2.0, and no model weights are included here.
 
 ---
 

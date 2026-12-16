@@ -40,7 +40,7 @@ cmake -S . -B build-qwen4 -DCMAKE_BUILD_TYPE=Release \
 cmake --build build-qwen4 --target llama-server llama-bench llama-perplexity test-backend-ops -j 8
 ```
 
-The last two flags leave out the web chat page, which contains non-commercial material ([details](../../THIRD_PARTY.md)). The API is complete without it. `q8_0-q4_0` is only needed for a Q4 value cache.
+The last two flags leave out the web chat page, which contains non-commercial material ([details](../../THIRD_PARTY.md)). The API is complete without it. They also work in a build folder that was first built with the page; llama.cpp's own script would have kept the old page. `q8_0-q4_0` is only needed for a Q4 value cache.
 
 ## Step 2: Check the kernels on your GPU
 
@@ -78,7 +78,15 @@ export QWEN4_PLE="$PWD/qwen4/ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf"
 examples/rdna3-qwen4/serve.sh
 ```
 
-The defaults are 64k context, a Q8 cache and 2 draft tokens. Every setting is listed at the top of `serve.sh`; `serve.sh --print` shows the command without running it. If the server runs out of memory, lower `QWEN4_CTX` or `QWEN4_UB`, or set `QWEN4_NCMOE=8` to keep the experts of 8 layers in system RAM.
+The defaults are 64k context, a Q8 cache, and speculative decoding off. Every setting is listed at the top of `serve.sh`; `serve.sh --print` shows the command without running it. If the server runs out of memory, lower `QWEN4_CTX` or `QWEN4_UB`, or set `QWEN4_NCMOE=8` to keep the experts of 8 layers in system RAM.
+
+**Optional: speculative decoding.** It is off by default. `QWEN4_MTP=on` makes the model guess two tokens ahead with its own MTP head and check them in one pass; the full model still decides every token. The ISTA files contain the head. For files without one, such as ggml-org's, also set `QWEN4_DRAFT` to the separate `mtp-...gguf`.
+
+```bash
+QWEN4_MTP=on examples/rdna3-qwen4/serve.sh
+```
+
+On the RX 7900 XT, users of other engines report gains that depend on the text: larger for code and repetitive text, smaller for prose. It takes some extra VRAM, and reading prompts gets somewhat slower. Try both with `compare.py`.
 
 ## Step 5: Compare
 
@@ -86,12 +94,12 @@ The defaults are 64k context, a Q8 cache and 2 draft tokens. Every setting is li
 
 ```bash
 # with this branch's server running:
-examples/rdna3-qwen4/compare.py run --name qwen4-port --text doc1.txt doc2.txt --note "ISTA Q3_K, Q8 cache, MTP 2"
+examples/rdna3-qwen4/compare.py run --name qwen4-port --text doc1.txt doc2.txt --note "ISTA Q3_K, Q8 cache, no drafting"
 # stop it, start the next one, and repeat with another --name (and --url if its port differs)
 examples/rdna3-qwen4/compare.py table
 ```
 
-**Keep it fair.** Run one server at a time, with the same model file, context size, cache type and draft tokens. Where an engine needs its own file, as Strata does, say so in `--note`.
+**Keep it fair.** Run one server at a time, with the same model file, context size and cache type, and speculative decoding off in all of them or on in all of them (Avalon and Strata turn it on themselves). Where an engine needs its own file, as Strata does, say so in `--note`.
 
 | Compare with | How |
 |---|---|
@@ -109,7 +117,7 @@ The same build runs both models, one at a time: each needs about 15 GB. Follow [
 
 - Each file gets its own path. The loader marks the weights of a rotated INT4 file, so the INT4 kernels never touch another model, not even a draft model loaded beside it.
 - The sparse attention and the new fused steps do not occur in the 27B.
-- `INT4_MTP` adds speculative decoding to the 27B; the 27B guide explains it.
+- Speculative decoding is off by default for the 27B too; `INT4_MTP` turns it on, as the 27B guide explains.
 
 ## If your languages drift
 

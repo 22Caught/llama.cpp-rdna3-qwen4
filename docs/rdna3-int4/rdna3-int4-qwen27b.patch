@@ -14,34 +14,43 @@ conv-cluster, conv-fold and z-dual fusions, the GDN decode kernel with its
 row, L2 and alpha/beta folds, the matvec residual add, batched input uploads,
 the tile-kernel combine fold and the extra GDN tests.
 
+Rotated weights are marked per file, so an ordinary Q4_0 draft model loaded
+beside a rotated INT4 file is left alone.
+
+Optional MTP drafting in serve.sh, off by default. With both UI options off, a
+chat page left in the build folder is no longer embedded.
+
 Assisted-by: Claude
 ---
- conversion/qwen.py                            |    4 +-
- examples/rdna3-int4/preflight.sh              |  342 ++++
- examples/rdna3-int4/quantize_head.cpp         |   35 +
- examples/rdna3-int4/run.sh                    |   23 +
- examples/rdna3-int4/serve.sh                  |   13 +
- examples/rdna3-int4/verify.sh                 |  394 +++++
- ggml/src/ggml-cuda/fattn-rdna3.cu             |  293 ++++
- ggml/src/ggml-cuda/fattn-rdna3.cuh            |    6 +
- ggml/src/ggml-cuda/fattn.cu                   |    4 +
- ggml/src/ggml-cuda/fusion.cu                  |  299 +++-
- ggml/src/ggml-cuda/fusion.cuh                 |    3 +
- ggml/src/ggml-cuda/gated_delta_net.cu         |  455 +++++
- ggml/src/ggml-cuda/ggml-cuda.cu               |    5 +
- ggml/src/ggml-cuda/int4-wmma.cu               | 1487 +++++++++++++++++
- ggml/src/ggml-cuda/int4-wmma.cuh              |   43 +
- ggml/src/ggml-cuda/mm-skinny-rdna3.cu         |  125 ++
- ggml/src/ggml-cuda/mm-skinny-rdna3.cuh        |    6 +
- ggml/src/ggml-cuda/mm.cu                      |   50 +-
- ggml/src/ggml-cuda/mmvq.cu                    |   19 +-
- src/llama-model-loader.cpp                    |    9 +
- tools/rdna3-int4-quant/gptq_layerwise.py      |  286 ++++
- tools/rdna3-int4-quant/head_offset.py         |   20 +
- tools/rdna3-int4-quant/make_pairs.py          |  134 ++
- tools/rdna3-int4-quant/mix_calib.py           |  106 ++
- .../rdna3-int4-quant/rotate_quantize_split.py |  127 ++
- 25 files changed, 4283 insertions(+), 5 deletions(-)
+ conversion/qwen.py                              |    4 +-
+ examples/rdna3-int4/preflight.sh                |  342 ++++++
+ examples/rdna3-int4/quantize_head.cpp           |   35 +
+ examples/rdna3-int4/run.sh                      |   23 +
+ examples/rdna3-int4/serve.sh                    |   27 +
+ examples/rdna3-int4/verify.sh                   |  394 ++++++
+ ggml/include/ggml.h                             |    1 +
+ ggml/src/ggml-cuda/fattn-rdna3.cu               |  293 +++++
+ ggml/src/ggml-cuda/fattn-rdna3.cuh              |    6 +
+ ggml/src/ggml-cuda/fattn.cu                     |    4 +
+ ggml/src/ggml-cuda/fusion.cu                    |  299 ++++-
+ ggml/src/ggml-cuda/fusion.cuh                   |    3 +
+ ggml/src/ggml-cuda/gated_delta_net.cu           |  455 +++++++
+ ggml/src/ggml-cuda/ggml-cuda.cu                 |    5 +
+ ggml/src/ggml-cuda/int4-wmma.cu                 | 1490 +++++++++++++++++++++++
+ ggml/src/ggml-cuda/int4-wmma.cuh                |   43 +
+ ggml/src/ggml-cuda/mm-skinny-rdna3.cu           |  125 ++
+ ggml/src/ggml-cuda/mm-skinny-rdna3.cuh          |    6 +
+ ggml/src/ggml-cuda/mm.cu                        |   50 +-
+ ggml/src/ggml-cuda/mmvq.cu                      |   19 +-
+ scripts/ui-assets.cmake                         |    6 +
+ src/llama-model-loader.cpp                      |   14 +
+ src/llama-model-loader.h                        |    1 +
+ tools/rdna3-int4-quant/gptq_layerwise.py        |  286 +++++
+ tools/rdna3-int4-quant/head_offset.py           |   20 +
+ tools/rdna3-int4-quant/make_pairs.py            |  134 ++
+ tools/rdna3-int4-quant/mix_calib.py             |  106 ++
+ tools/rdna3-int4-quant/rotate_quantize_split.py |  127 ++
+ 28 files changed, 4313 insertions(+), 5 deletions(-)
  create mode 100755 examples/rdna3-int4/preflight.sh
  create mode 100644 examples/rdna3-int4/quantize_head.cpp
  create mode 100755 examples/rdna3-int4/run.sh
@@ -501,10 +510,10 @@ index 00000000..15d1c56c
 +exec "$INT4_BIN/$tool" -m "$INT4_MODEL" -ngl 99 -t 12 "$@"
 diff --git a/examples/rdna3-int4/serve.sh b/examples/rdna3-int4/serve.sh
 new file mode 100755
-index 00000000..e2a7df1f
+index 00000000..1375b235
 --- /dev/null
 +++ b/examples/rdna3-int4/serve.sh
-@@ -0,0 +1,13 @@
+@@ -0,0 +1,27 @@
 +#!/usr/bin/env bash
 +set -euo pipefail
 +script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -512,12 +521,26 @@ index 00000000..e2a7df1f
 +# INT4_ALIAS: model name the server reports, INT4_CKPT: recurrent-state checkpoints kept in host RAM (0 = fastest prompt processing, more lets long chats reuse the cache)
 +# Every layer stays on the GPU (-ngl 99 in run.sh) and the context is fixed by -c, so llama.cpp's automatic fitting is off: it only
 +# adjusts settings left unset. If the context does not fit, the server stops at start-up with an out-of-memory error; lower INT4_CTX.
++# Speculative decoding is off by default. To turn it on, set INT4_MTP to an ordinary MTP draft GGUF of the same model (for example ggml-org's
++# mtp-Qwen3.8-27B-Q4_0.gguf): the model then guesses INT4_MTP_N tokens ahead (default 2) and checks them in one pass. The full model still decides
++# every token. It takes about 1-2 GB of VRAM, so use it with INT4_KV=q8_0. INT4_MTP=off, or leaving it unset, turns it off.
 +kv="${INT4_KV:-f16}"
++unset LLAMA_ARG_SPEC_TYPE   # llama.cpp would add it to the choice made here
++spec=(--spec-type none)
++case "${INT4_MTP:-off}" in
++    off|0|no|false) echo "MTP speculative decoding: off" >&2 ;;
++    *)
++        [[ -f "$INT4_MTP" ]] || { echo "INT4_MTP must be the path of an MTP draft file, or off; not found: $INT4_MTP" >&2; exit 2; }
++        n="${INT4_MTP_N:-2}"
++        [[ "$n" =~ ^[1-9][0-9]*$ ]] || { echo "INT4_MTP_N must be a number from 1 up, not: $n" >&2; exit 2; }
++        echo "MTP speculative decoding: on, $n tokens ahead" >&2
++        spec=(--spec-type draft-mtp -md "$INT4_MTP" -ngld 99 --spec-draft-n-max "$n" -ctkd q8_0 -ctvd q8_0) ;;
++esac
 +exec "$script_dir/run.sh" llama-server \
 +    --alias "${INT4_ALIAS:-qwen3.8-27b-int4}" --host 127.0.0.1 --port 8080 \
 +    -tb 12 -b 2048 -ub 512 -c "${INT4_CTX:-65536}" -np 1 -ctk "$kv" -ctv "$kv" -fa on \
 +    --metrics --perf --timeout 3600 --no-cache-idle-slots --cache-ram 0 \
-+    --ctx-checkpoints "${INT4_CKPT:-0}" --fit off --spec-type none "$@"
++    --ctx-checkpoints "${INT4_CKPT:-0}" --fit off "${spec[@]}" "$@"
 diff --git a/examples/rdna3-int4/verify.sh b/examples/rdna3-int4/verify.sh
 new file mode 100755
 index 00000000..56037d9b
@@ -918,6 +941,18 @@ index 00000000..56037d9b
 +for n in "${notes[@]}"; do echo "- $n"; done
 +echo "Paste this file back to Claude: $out/summary.md"
 +exit $(( n_fail > 0 ))
+diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
+index 85b13dfa..608aa97e 100644
+--- a/ggml/include/ggml.h
++++ b/ggml/include/ggml.h
+@@ -501,6 +501,7 @@ extern "C" {
+         GGML_TENSOR_FLAG_PARAM   =  4, // ...contains trainable parameters
+         GGML_TENSOR_FLAG_LOSS    =  8, // ...defines loss for numerical optimization (multiple loss tensors add up)
+         GGML_TENSOR_FLAG_COMPUTE = 16, // ...must be computed
++        GGML_TENSOR_FLAG_INT4_ROTATED = 1 << 16, // ...is a weight of a Hadamard-rotated INT4 file (RDNA3 INT4 path, ggml-cuda/int4-wmma.cu)
+     };
+ 
+     enum ggml_tri_type {
 diff --git a/ggml/src/ggml-cuda/fattn-rdna3.cu b/ggml/src/ggml-cuda/fattn-rdna3.cu
 new file mode 100644
 index 00000000..ebcd1a18
@@ -2137,10 +2172,10 @@ index 37b41338..00d77762 100644
      const void * graph_key = nullptr;
 diff --git a/ggml/src/ggml-cuda/int4-wmma.cu b/ggml/src/ggml-cuda/int4-wmma.cu
 new file mode 100644
-index 00000000..42a2e46d
+index 00000000..292139f3
 --- /dev/null
 +++ b/ggml/src/ggml-cuda/int4-wmma.cu
-@@ -0,0 +1,1487 @@
+@@ -0,0 +1,1490 @@
 +// INT4 activations x symmetric-INT4 weights on RDNA3 WMMA (v_wmma_i32_16x16x16_iu4), opt-in and experimental.
 +//
 +//   GGML_INT4=1   Q4_0 "blk.*" weights are stored rotated (see scripts/rotate_quantize.py): every matmul with them first rotates the
@@ -3169,7 +3204,8 @@ index 00000000..42a2e46d
 +}
 +static void maybe_requant_head(cudaStream_t stream, const ggml_tensor * tensor) {
 +    const char * option=getenv("GGML_INT4_HEAD_REQUANT");
-+    if(!option||tensor->type!=GGML_TYPE_Q6_K||tensor->ne[0]!=5120||tensor->ne[1]!=248320||tensor->ne[2]!=1||tensor->ne[3]!=1||strcmp(tensor->name,"output.weight"))return;
++    // only the head the cache was made from: a draft model can carry a Q6_K head of the same shape
++    if(!option||!(tensor->flags&GGML_TENSOR_FLAG_INT4_ROTATED)||tensor->type!=GGML_TYPE_Q6_K||tensor->ne[0]!=5120||tensor->ne[1]!=248320||tensor->ne[2]!=1||tensor->ne[3]!=1||strcmp(tensor->name,"output.weight"))return;
 +    ggml_type external_type = GGML_TYPE_COUNT;
 +    if (!strcmp(option,"iq4_xs")) external_type=GGML_TYPE_IQ4_XS;
 +    if (external_type != GGML_TYPE_COUNT) {
@@ -3232,7 +3268,8 @@ index 00000000..42a2e46d
 +
 +bool inplace_eligible(const ggml_tensor * src0) {
 +    return int4_mode() >= 2 && int4_inplace() && src0->type == GGML_TYPE_Q4_0 && (src0->ne[0] % 256) == 0 && (src0->ne[1] % TILE_M) == 0 &&
-+           src0->ne[2] == 1 && src0->ne[3] == 1 && !src0->view_src && ggml_is_contiguous(src0) && strncmp(src0->name, "blk.", 4) == 0;
++           src0->ne[2] == 1 && src0->ne[3] == 1 && !src0->view_src && ggml_is_contiguous(src0) && strncmp(src0->name, "blk.", 4) == 0 &&
++           (src0->flags & GGML_TENSOR_FLAG_INT4_ROTATED);
 +}
 +
 +Int4Weights get_weights(cudaStream_t stream, const ggml_tensor * src0) {
@@ -3387,7 +3424,8 @@ index 00000000..42a2e46d
 +} // namespace
 +
 +bool ggml_cuda_int4_rotated(const ggml_tensor * src0) {
-+    return int4_mode() > 0 && src0->type == GGML_TYPE_Q4_0 && (src0->ne[0] % 256) == 0 && strncmp(src0->name, "blk.", 4) == 0;
++    // the flag comes from the model loader: other Q4_0 models in the process (draft models) are not rotated
++    return int4_mode() > 0 && (src0->flags & GGML_TENSOR_FLAG_INT4_ROTATED) && src0->type == GGML_TYPE_Q4_0 && (src0->ne[0] % 256) == 0 && strncmp(src0->name, "blk.", 4) == 0;
 +}
 +
 +void ggml_cuda_int4_rotate(ggml_backend_cuda_context & ctx, const ggml_tensor * src1, float * dst) {
@@ -3940,16 +3978,35 @@ index 6271e851..182f61f6 100644
          src1_q8_1_d = src1_q8_1.get();
      }
  
+diff --git a/scripts/ui-assets.cmake b/scripts/ui-assets.cmake
+index 1ba7149b..00ae005d 100644
+--- a/scripts/ui-assets.cmake
++++ b/scripts/ui-assets.cmake
+@@ -679,6 +679,12 @@ endif()
+ # ---------------------------------------------------------------------------
+ # 4. Fallback: warn about stale or missing assets, then emit whatever we have
+ # ---------------------------------------------------------------------------
++if(NOT BUILD_UI AND NOT HF_ENABLED)
++    # both sources are off, so no UI is wanted: a page left in this build folder by an earlier build must not be embedded either
++    message(STATUS "UI: turned off, building without an embedded UI")
++    emit_files("${DIST_DIR}-none")
++    return()
++endif()
+ if(NOT provisioned)
+     if(EXISTS "${DIST_DIR}/index.html")
+         message(WARNING "UI: provisioning failed; embedding stale assets from ${DIST_DIR}")
 diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
-index d076412e..6d586f9d 100644
+index d076412e..c7013f07 100644
 --- a/src/llama-model-loader.cpp
 +++ b/src/llama-model-loader.cpp
-@@ -805,6 +805,15 @@ llama_model_loader::llama_model_loader(
+@@ -805,6 +805,17 @@ llama_model_loader::llama_model_loader(
      n_kv      = gguf_get_n_kv(metadata);
      n_tensors = weights_map.size();
  
 +    // Ossicle INT4 files store their linear weights Hadamard-rotated: the HIP backend must rotate the activations too (ggml-cuda/int4-wmma.cu)
-+    if (gguf_find_key(metadata, "ossicle.int4_rotation_block") >= 0) {
++    // the weights are marked one by one, so that an ordinary Q4_0 model in the same process (an MTP or other draft model) is left alone
++    int4_rotated = metadata && gguf_find_key(metadata, "ossicle.int4_rotation_block") >= 0;
++    if (int4_rotated) {
 +#ifndef _WIN32
 +        setenv("GGML_INT4", "3", 0);
 +#endif
@@ -3960,6 +4017,28 @@ index d076412e..6d586f9d 100644
      fver = (enum llama_fver) gguf_get_version(metadata);
  
      LLAMA_LOG_INFO("%s: loaded meta data with %d key-value pairs and %d tensors from %s (version %s)\n",
+@@ -1539,6 +1550,9 @@ struct ggml_tensor * llama_model_loader::create_tensor(
+ 
+     struct ggml_tensor * tensor = ggml_dup_tensor(ctx, &t_meta);
+     ggml_set_name(tensor, ggml_get_name(&t_meta));
++    if (int4_rotated) {
++        tensor->flags |= GGML_TENSOR_FLAG_INT4_ROTATED;
++    }
+ 
+     if (duplicated) {
+         size_data += ggml_nbytes(&t_meta);
+diff --git a/src/llama-model-loader.h b/src/llama-model-loader.h
+index e2db7395..435f2140 100644
+--- a/src/llama-model-loader.h
++++ b/src/llama-model-loader.h
+@@ -78,6 +78,7 @@ struct llama_model_loader {
+     size_t   n_bytes    = 0;
+ 
+     bool use_mmap = false;
++    bool int4_rotated = false; // rotated INT4 file: its weights are marked with GGML_TENSOR_FLAG_INT4_ROTATED
+     bool use_direct_io = false;
+     bool check_tensors;
+     bool no_alloc;
 diff --git a/tools/rdna3-int4-quant/gptq_layerwise.py b/tools/rdna3-int4-quant/gptq_layerwise.py
 new file mode 100755
 index 00000000..1cb1d439

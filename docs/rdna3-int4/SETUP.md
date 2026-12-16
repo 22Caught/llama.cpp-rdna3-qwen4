@@ -4,7 +4,7 @@ Last updated Dec 15, 2026. Part of the `qwen38-port` branch of [22Caught/llama.c
 
 ## What you get
 
-The `qwen38-port` branch brings the SILVERTHRONE32 RDNA3 INT4 speed path onto llama.cpp master as of commit `557d166` (Dec 15, 2026): it is that commit's source with the port applied, 25 files changed (about 4,300 added lines, including the check scripts and calibration tools). The same change is also included as a single patch, [`rdna3-int4-qwen27b.patch`](rdna3-int4-qwen27b.patch), next to this guide.
+The `qwen38-port` branch brings the SILVERTHRONE32 RDNA3 INT4 speed path onto llama.cpp master as of commit `557d166` (Dec 15, 2026): it is that commit's source with the port applied, 28 files changed (about 4,300 added lines, including the check scripts and calibration tools). The same change is also included as a single patch, [`rdna3-int4-qwen27b.patch`](rdna3-int4-qwen27b.patch), next to this guide.
 
 It contains the INT4 WMMA kernels, the RDNA3 gated-delta-net prefill and flash-attention kernels, the decode fusions upstream lacks, the IQ4_XS head cache, the launch scripts and the quantization tools, plus Q8 cache support and optional multilingual calibration added in the port. Upstream llama.cpp now does several of the fork's other speedups itself, so those are left to upstream; the table at the end lists them. It leaves out the fork's Ossicle audio changes.
 
@@ -60,11 +60,14 @@ cmake -S . -B build-rdna3 -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_HIP_COMPILER="$ROCM_PATH/llvm/bin/clang++" \
   -DGGML_HIP=ON -DAMDGPU_TARGETS=gfx1100 -DGGML_NATIVE=ON \
   -DGGML_HIP_GRAPHS=ON -DGGML_HIP_NO_VMM=ON -DGGML_HIP_MMQ_MFMA=ON \
-  -DGGML_CUDA_FA_QUANTS=q8_0-q8_0
+  -DGGML_CUDA_FA_QUANTS=q8_0-q8_0 \
+  -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF
 cmake --build build-rdna3 --target llama-bench llama-perplexity llama-server test-backend-ops -j 8
 ```
 
 `-DGGML_CUDA_FA_QUANTS=q8_0-q8_0` limits the attention kernels to the two cache types this setup uses, F16 (always built) and Q8, which shortens the build. Current llama.cpp includes Q8 by default; just don't leave it out, or every generated token would first convert the whole cache to F16, which is crippling at long context.
+
+The last two flags leave out llama.cpp's built-in web chat page. A ready-made copy is otherwise downloaded into the server, and it uses a logo package (`@ggml-org/llama-brand`) whose licence includes CC-BY-NC, which forbids commercial use. The server's API is complete without the page. This also works in a build folder that was first built with the page.
 
 Then run the GPU kernel self-test. It compares the GPU against the CPU for each operation, including upstream's long-prompt gated-delta-net cases, which run the fork's chunked kernel:
 
@@ -242,7 +245,7 @@ Finally, confirm the Q8 cache does not hurt quality: run the quality perplexity 
 
 ## Settings for accurate document work
 
-For faithful quoting and facts from documents, use the `quality` preset, keep every document inside the context, and keep the temperature low. N-gram speculative decoding is safe to leave on: the full model checks every guessed token, and with the quality preset that check uses the same 8-bit precision as normal writing. MTP drafting works with a separate draft file on the `qwen4-port` branch; see below.
+For faithful quoting and facts from documents, use the `quality` preset, keep every document inside the context, and keep the temperature low. N-gram speculative decoding is safe to leave on: the full model checks every guessed token, and with the quality preset that check uses the same 8-bit precision as normal writing. MTP drafting is also possible, with a separate draft file; it is off by default, see below.
 
 | Setting | Recommended | Why |
 |---|---|---|
@@ -261,7 +264,9 @@ INT4_KV=q8_0 INT4_CTX=98304 INT4_CKPT=8 GGML_INT4_PREFILL=quality \
   examples/rdna3-int4/serve.sh --spec-type ngram-simple
 ```
 
-**Faster writing with MTP (`qwen4-port` branch only, not yet run on a GPU).** The INT4 file has no MTP layer, but llama.cpp can take one from a separate, ordinary file. The model guesses two tokens ahead and checks them in one pass; the INT4 kernel reads the weights once for the whole check. The full model still decides every token. On an NVIDIA card, with an ordinary 4-bit 27B, MTP [was measured](https://computingforgeeks.com/qwen4-vs-qwen3-8-27b/) at 82 instead of 47 tokens/s on prose. The gain on this setup is unknown.
+**Faster writing with speculative decoding (optional, off by default, not yet run on a GPU).** The INT4 file has no MTP layer, but llama.cpp can take one from a separate, ordinary file. The model guesses two tokens ahead and checks them in one pass; the INT4 kernel reads the weights once for the whole check. The full model still decides every token. On an NVIDIA card, with an ordinary 4-bit 27B, MTP [was measured](https://computingforgeeks.com/qwen4-vs-qwen3-8-27b/) at 82 instead of 47 tokens/s on prose. The gain on this setup is unknown.
+
+To turn it on, set `INT4_MTP` to the draft file; leave it unset to turn it off:
 
 ```bash
 hf download ggml-org/Qwen3.8-27B-GGUF mtp-Qwen3.8-27B-Q4_0.gguf --local-dir .
@@ -269,7 +274,7 @@ INT4_MTP="$PWD/mtp-Qwen3.8-27B-Q4_0.gguf" INT4_KV=q8_0 INT4_CTX=65536 INT4_CKPT=
   examples/rdna3-int4/serve.sh
 ```
 
-The file is 1.7 GB, so it costs context: very roughly 30,000-50,000 tokens. Do not use such a file on the `qwen38-port` branch: there, its Q4_0 weights would be mistaken for rotated ones.
+The file is 1.7 GB, so it costs context: very roughly 30,000-50,000 tokens. It needs the Dec 16 fix that marks rotated weights per file; before it, the draft file's Q4_0 weights were mistaken for rotated ones.
 
 No setting makes a model fully reliable at citing: any model can paraphrase while calling it a quote, or misattribute a line. Ask for word-for-word quotes with their location in the document, so each one is quick to check.
 

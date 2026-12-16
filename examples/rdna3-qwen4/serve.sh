@@ -7,8 +7,8 @@
 #   QWEN4_PLE    n-gram table GGUF, if it is not next to the model under its shard name
 #   QWEN4_CTX    context size (default 65536)
 #   QWEN4_KV     cache type for keys and values (default q8_0); QWEN4_KV_V sets values separately (q4_0 saves memory)
-#   QWEN4_MTP    draft tokens from the model's own MTP head (default 2, 0 = off)
-#   QWEN4_DRAFT  MTP head GGUF, for model files that do not contain one
+#   QWEN4_MTP    speculative decoding with the model's own MTP head: off (default), on (2 tokens ahead), or the number of tokens
+#   QWEN4_DRAFT  MTP head GGUF, for model files that do not contain one (only with QWEN4_MTP)
 #   QWEN4_NCMOE  layers whose experts stay in system RAM (default 0: everything on the GPU)
 #   QWEN4_CACHE  MiB of VRAM that cache those experts (only with QWEN4_NCMOE)
 #   QWEN4_UB     prompt batch (default 1024; more is faster for prompts and takes more VRAM)
@@ -22,7 +22,13 @@ if [[ "${1:-}" == --print ]]; then print=1; shift; fi
 [[ -x "$QWEN4_BIN/llama-server" ]] || { echo "no llama-server in $QWEN4_BIN" >&2; exit 2; }
 [[ -f "$QWEN4_MODEL" ]] || { echo "model file not found: $QWEN4_MODEL" >&2; exit 2; }
 
-kv="${QWEN4_KV:-q8_0}" mtp="${QWEN4_MTP:-2}" ncmoe="${QWEN4_NCMOE:-0}"
+kv="${QWEN4_KV:-q8_0}" ncmoe="${QWEN4_NCMOE:-0}"
+case "${QWEN4_MTP:-off}" in
+    off|0|no|false) mtp=0 ;;
+    on|yes|true)    mtp=2 ;;
+    *[!0-9]*)       echo "QWEN4_MTP must be off, on or a number, not: $QWEN4_MTP" >&2; exit 2 ;;
+    *)              mtp=$((10#$QWEN4_MTP)) ;;
+esac
 args=(-m "$QWEN4_MODEL" --alias qwen4-35b-a3b --host 127.0.0.1 --port "${QWEN4_PORT:-8080}"
       -ngl 99 --fit off -np 1 -c "${QWEN4_CTX:-65536}" -fa on -ctk "$kv" -ctv "${QWEN4_KV_V:-$kv}"
       -b 2048 -ub "${QWEN4_UB:-1024}"
@@ -33,12 +39,18 @@ if [[ -n "${QWEN4_PLE:-}" ]]; then
     [[ -f "$QWEN4_PLE" ]] || { echo "n-gram table not found: $QWEN4_PLE" >&2; exit 2; }
     args+=(--ple "$QWEN4_PLE")
 fi
+unset LLAMA_ARG_SPEC_TYPE   # llama.cpp would add it to the choice made here
 if (( mtp > 0 )); then
     args+=(--spec-type draft-mtp --spec-draft-n-max "$mtp" -ctkd q8_0 -ctvd q8_0)
     if [[ -n "${QWEN4_DRAFT:-}" ]]; then
         [[ -f "$QWEN4_DRAFT" ]] || { echo "MTP file not found: $QWEN4_DRAFT" >&2; exit 2; }
         args+=(-md "$QWEN4_DRAFT" -ngld 99)
     fi
+    echo "MTP speculative decoding: on, $mtp tokens ahead" >&2
+else
+    args+=(--spec-type none)
+    echo "MTP speculative decoding: off (QWEN4_MTP=on turns it on)" >&2
+    if [[ -n "${QWEN4_DRAFT:-}" ]]; then echo "QWEN4_DRAFT has no effect while QWEN4_MTP is off" >&2; fi
 fi
 if (( ncmoe > 0 )); then
     args+=(--n-cpu-moe "$ncmoe")
