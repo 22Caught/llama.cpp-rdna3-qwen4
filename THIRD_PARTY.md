@@ -33,7 +33,7 @@ Libraries that official llama.cpp bundles keep their own permissive licences (MI
 
 llama.cpp's built-in chat page uses the npm package `@ggml-org/llama-brand` (logos, colours, fonts), licensed `CC-BY-NC-4.0 AND MIT AND OFL-1.1`. The **NC part forbids commercial use**. The package is not in this repository, but a default build downloads a ready-made chat page built with it and puts it inside `llama-server`.
 
-The [setup guide](docs/rdna3-qwen4/SETUP.md) therefore builds with `-DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF`. The server then has no web page but keeps its whole API, which any chat app can use. This applies to any recent llama.cpp build, not only this one. The llama.cpp logo in the README is loaded from the same brand project.
+The [setup guide](docs/rdna3-qwen4/SETUP.md) therefore builds with `-DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF`. The server then has no web page but keeps its whole API, which any chat app can use. This branch also changes llama.cpp's build script so that these flags drop a page downloaded by an earlier build in the same folder; without that change, the old page stays in. This applies to any recent llama.cpp build, not only this one. The llama.cpp logo in the README is loaded from the same brand project.
 
 ## Models
 
