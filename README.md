@@ -1,6 +1,6 @@
 # Qwen4-35B-A3B on the RX 7900 XT (`qwen4-port`)
 
-This branch runs ordinary **Qwen4-35B-A3B** GGUF files on an AMD RX 7900 XT. It is the `qwen38-port` branch (llama.cpp `557d166` with Sachin Mahesh's RDNA3 kernels) plus the Qwen4 changes from [stbraune's fork](https://github.com/stbraune/llama.cpp-qwen4-gfx1100) that this llama.cpp does not have yet.
+This branch runs ordinary **Qwen4-35B-A3B** GGUF files on an AMD RX 7900 XT, and still runs the rotated INT4 **Qwen3.8-27B**, one at a time from the same build. It is the `qwen38-port` branch (llama.cpp `557d166` with Sachin Mahesh's RDNA3 kernels) plus the Qwen4 changes from [stbraune's fork](https://github.com/stbraune/llama.cpp-qwen4-gfx1100) that this llama.cpp does not have yet.
 
 > **Status: experimental and not yet run on a GPU.** Run `examples/rdna3-qwen4/selftest.sh` before trusting its output.
 

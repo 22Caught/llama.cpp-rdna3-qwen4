@@ -16,7 +16,7 @@ The `qwen38-port` branch (llama.cpp `557d166`, Dec 15, 2026, with the RDNA3 kern
 | Chunked gated-delta-net prefill (from the original fork) | Faster prompt reading in 30 of the 40 layers |
 | Server prompt cache fix | The conversation you return to is not thrown out |
 
-**New in this port:** the original fork's attention kernel used to claim these layers first and read the whole context. It now steps aside wherever the sparse kernel applies. `GGML_FA_RDNA3_SPARSE=0` brings the old behaviour back for comparison.
+**New in this port:** the original fork's attention kernel used to claim these layers first and read the whole context. It now steps aside wherever the sparse kernel applies. `GGML_FA_RDNA3_SPARSE=0` brings the old behaviour back, and a number sets the context size from which the sparse kernel takes over (see `tune.sh` in step 2).
 
 **The INT4 kernels do not help here.** They cannot run the experts, which hold about 93% of Qwen4's weights. They stay off for ordinary GGUF files.
 
@@ -37,7 +37,7 @@ cmake -S . -B build-qwen4 -DCMAKE_BUILD_TYPE=Release \
   -DGGML_HIP_GRAPHS=ON -DGGML_HIP_NO_VMM=ON -DGGML_HIP_MMQ_MFMA=ON \
   "-DGGML_CUDA_FA_QUANTS=q8_0-q8_0;q8_0-q4_0" \
   -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF
-cmake --build build-qwen4 --target llama-server llama-bench test-backend-ops -j 8
+cmake --build build-qwen4 --target llama-server llama-bench llama-perplexity test-backend-ops -j 8
 ```
 
 The last two flags leave out the web chat page, which contains non-commercial material ([details](../../THIRD_PARTY.md)). The API is complete without it. `q8_0-q4_0` is only needed for a Q4 value cache.
@@ -49,6 +49,14 @@ examples/rdna3-qwen4/selftest.sh build-qwen4
 ```
 
 This compares every changed kernel with the CPU. All lines must say PASS. If one fails, stop: the output of that build cannot be trusted.
+
+**Then find your card's best setting for long prompts** (a few minutes):
+
+```bash
+examples/rdna3-qwen4/tune.sh build-qwen4
+```
+
+From about 16,000 tokens, prompts can be read by the sparse kernel or by the RDNA3 dense one. The switch point in the code was chosen against llama.cpp's own dense kernel, which may be slower than this branch's. `tune.sh` times both on your card and prints the setting to use, if any.
 
 ## Step 3: Get a model
 
@@ -95,13 +103,22 @@ examples/rdna3-qwen4/compare.py table
 
 Test one size well above 16,000 tokens: sparse attention only takes over for prompts from about that point.
 
+## Using Qwen3.8-27B INT4 from the same build
+
+The same build runs both models, one at a time: each needs about 15 GB. Follow [the 27B guide](../rdna3-int4/SETUP.md) with `INT4_BIN="$PWD/build-qwen4/bin"`.
+
+- Each file gets its own path. The loader marks the weights of a rotated INT4 file, so the INT4 kernels never touch another model, not even a draft model loaded beside it.
+- The sparse attention and the new fused steps do not occur in the 27B.
+- `INT4_MTP` adds speculative decoding to the 27B; the 27B guide explains it.
+
 ## If your languages drift
 
 Qwen4 is reported to slip Chinese or English words into other languages. There is an Apache 2.0 [fix](https://huggingface.co/LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA) that loads with `serve.sh --lora qwen4-35b-a3b-multilingual-fix.gguf`. It works by holding back other scripts, and its language list does not mention ancient languages, so run `compare.py` with and without it on your own texts.
 
 ## What was checked
 
-- Every changed GPU file compiles to RDNA3 (gfx1100) machine code with clang 18 and AMD's public ROCm 6.4.3 headers. A planted mistake was caught. `int4-wmma.cu`, unchanged here, needs a newer clang and was not recompiled.
+- Every changed GPU file compiles to RDNA3 (gfx1100) machine code with clang 18 and AMD's public ROCm 6.4.3 headers. A planted mistake was caught. `int4-wmma.cu` needs a newer clang, so it was only type-checked, with stand-ins for three newer built-ins.
 - The server, tools and tests build and link on the CPU. The Qwen4 graph change gives bit-identical output to the original on a small synthetic Qwen4 model (582 tokens, prompt and token by token). The new operator tests run on the CPU.
+- Both models' operation order was listed: the new fused steps match Qwen4's and do not occur in the 27B's. Rotated-file marking was checked in both load orders. The 27B launcher with a separate MTP file was run on the CPU with a tiny random model, and gave the same text as without it.
 - `serve.sh` and `compare.py` were run against a real llama-server with a tiny random model, and `compare.py` against a simulated server of known speed. The self-test reports a failure when there is no GPU.
 - Not checked: anything on a GPU. Correct results, speed, memory use, and whether each fusion applies to the real model are for steps 2 and 5 to show.

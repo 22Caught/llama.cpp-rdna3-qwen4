@@ -242,7 +242,7 @@ Finally, confirm the Q8 cache does not hurt quality: run the quality perplexity 
 
 ## Settings for accurate document work
 
-For faithful quoting and facts from documents, use the `quality` preset, keep every document inside the context, and keep the temperature low. N-gram speculative decoding is safe to leave on: the full model checks every guessed token, and with the quality preset that check uses the same 8-bit precision as normal writing. MTP drafting is not available, because the INT4 file leaves out the MTP layer.
+For faithful quoting and facts from documents, use the `quality` preset, keep every document inside the context, and keep the temperature low. N-gram speculative decoding is safe to leave on: the full model checks every guessed token, and with the quality preset that check uses the same 8-bit precision as normal writing. MTP drafting works with a separate draft file on the `qwen4-port` branch; see below.
 
 | Setting | Recommended | Why |
 |---|---|---|
@@ -260,6 +260,16 @@ Example launch for document work:
 INT4_KV=q8_0 INT4_CTX=98304 INT4_CKPT=8 GGML_INT4_PREFILL=quality \
   examples/rdna3-int4/serve.sh --spec-type ngram-simple
 ```
+
+**Faster writing with MTP (`qwen4-port` branch only, not yet run on a GPU).** The INT4 file has no MTP layer, but llama.cpp can take one from a separate, ordinary file. The model guesses two tokens ahead and checks them in one pass; the INT4 kernel reads the weights once for the whole check. The full model still decides every token. On an NVIDIA card, with an ordinary 4-bit 27B, MTP [was measured](https://computingforgeeks.com/qwen4-vs-qwen3-8-27b/) at 82 instead of 47 tokens/s on prose. The gain on this setup is unknown.
+
+```bash
+hf download ggml-org/Qwen3.8-27B-GGUF mtp-Qwen3.8-27B-Q4_0.gguf --local-dir .
+INT4_MTP="$PWD/mtp-Qwen3.8-27B-Q4_0.gguf" INT4_KV=q8_0 INT4_CTX=65536 INT4_CKPT=8 GGML_INT4_PREFILL=quality \
+  examples/rdna3-int4/serve.sh
+```
+
+The file is 1.7 GB, so it costs context: very roughly 30,000-50,000 tokens. Do not use such a file on the `qwen38-port` branch: there, its Q4_0 weights would be mistaken for rotated ones.
 
 No setting makes a model fully reliable at citing: any model can paraphrase while calling it a quote, or misattribute a line. Ask for word-for-word quotes with their location in the document, so each one is quick to check.
 

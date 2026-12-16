@@ -34,7 +34,7 @@ if [[ -n "${QWEN4_PLE:-}" ]]; then
     args+=(--ple "$QWEN4_PLE")
 fi
 if (( mtp > 0 )); then
-    args+=(--spec-type draft-mtp --spec-draft-n-max "$mtp")
+    args+=(--spec-type draft-mtp --spec-draft-n-max "$mtp" -ctkd q8_0 -ctvd q8_0)
     if [[ -n "${QWEN4_DRAFT:-}" ]]; then
         [[ -f "$QWEN4_DRAFT" ]] || { echo "MTP file not found: $QWEN4_DRAFT" >&2; exit 2; }
         args+=(-md "$QWEN4_DRAFT" -ngld 99)
