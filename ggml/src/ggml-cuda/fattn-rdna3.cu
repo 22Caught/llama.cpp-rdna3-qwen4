@@ -15,6 +15,9 @@
 
 #if defined(GGML_USE_HIP)
 
+// fattn.cu: whether the tile kernel gathers the cells that a top-k mask selects (declared in fattn-tile.cuh, which holds the whole tile kernel)
+bool ggml_cuda_flash_attn_ext_tile_shall_use_sparse(const int cc, const ggml_tensor * dst, const int DKQ, const int DV);
+
 #if defined(__GFX11__) || !defined(__HIP_DEVICE_COMPILE__)
 #define FA3_OK 1
 #endif
@@ -238,12 +241,17 @@ __global__ void __launch_bounds__(256, 1) fa3_kernel(const fa3_params p) {
 
 bool ggml_cuda_flash_attn_ext_rdna3(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     static const bool enabled = !getenv("GGML_FA_RDNA3") || atoi(getenv("GGML_FA_RDNA3")) != 0;
-    if (!enabled || !GGML_CUDA_CC_IS_RDNA3(ggml_cuda_info().devices[ctx.device].cc)) { return false; }
+    const int cc = ggml_cuda_info().devices[ctx.device].cc;
+    if (!enabled || !GGML_CUDA_CC_IS_RDNA3(cc)) { return false; }
     const ggml_tensor * Q = dst->src[0], * K = dst->src[1], * V = dst->src[2], * mask = dst->src[3], * sinks = dst->src[4];
     static const bool q8_ok = !getenv("GGML_FA_RDNA3_Q8") || atoi(getenv("GGML_FA_RDNA3_Q8")) != 0;
     const auto kv_type_ok = [](ggml_type t) { return t == GGML_TYPE_F16 || (q8_ok && t == GGML_TYPE_Q8_0); };
     if (sinks || dst->src[5] || Q->type != GGML_TYPE_F32 || !kv_type_ok(K->type) || !kv_type_ok(V->type) || dst->type != GGML_TYPE_F32) { return false; }
     if (Q->ne[0] != FA_D || K->ne[0] != FA_D || V->ne[0] != FA_D || Q->ne[1] < 16) { return false; }
+    // Top-k masks (the QSA layers of Qwen4) at depth: this kernel reads the whole context, the sparse tile kernel only the selected cells.
+    // Same rule as ggml_cuda_get_best_fattn_kernel, which sized the f16 scratch space for the sparse kernel. GGML_FA_RDNA3_SPARSE=0 keeps this kernel (A/B).
+    static const bool yield_to_sparse = !getenv("GGML_FA_RDNA3_SPARSE") || atoi(getenv("GGML_FA_RDNA3_SPARSE")) != 0;
+    if (yield_to_sparse && ggml_cuda_flash_attn_ext_tile_shall_use_sparse(cc, dst, int(Q->ne[0]), int(V->ne[0]))) { return false; }
     float scale, max_bias, softcap;
     memcpy(&scale, (const float *) dst->op_params + 0, sizeof(float));
     memcpy(&max_bias, (const float *) dst->op_params + 1, sizeof(float));
