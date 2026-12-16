@@ -1,6 +1,8 @@
 # RDNA3 INT4 Qwen3.8-27B Setup Guide
 
-Last updated Dec 15, 2026. Part of the `qwen38-port` branch of [22Caught/llama.cpp-rdna3-int4](../../README.md).
+Last updated Dec 15, 2026. Part of the `qwen38-port` branch of [22Caught/llama.cpp-rdna3-int4](https://github.com/22Caught/llama.cpp-rdna3-int4/tree/qwen38-port).
+
+> **You are reading the copy in llama.cpp-rdna3-qwen4.** Its build runs the 27B too, so here you can skip the clone in step 1 and the build in step 2: use this repository and read `build-rdna3` as `build-qwen4`, and set `INT4_BIN="$PWD/build-qwen4/bin"`. Run the preflight check as `preflight.sh --build build-qwen4`. "This branch" below means `qwen38-port`, and the patch file beside this guide recreates that branch, not this repository.
 
 ## What you get
 

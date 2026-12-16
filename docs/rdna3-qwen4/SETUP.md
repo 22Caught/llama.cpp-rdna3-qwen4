@@ -1,12 +1,12 @@
 # Qwen4-35B-A3B on an RX 7900 XT: setup and comparison guide
 
-Last updated Dec 16, 2026. Part of the `qwen4-port` branch. Origins and licences are in [THIRD_PARTY.md](../../THIRD_PARTY.md).
+Last updated Dec 16, 2026. Origins and licences are in [THIRD_PARTY.md](../../THIRD_PARTY.md).
 
 > **Status: experimental, never run on a GPU.** It was prepared on a machine without one. Run the self-test in step 2 before you trust its output or its speed.
 
-## What this branch is
+## What this is
 
-The `qwen38-port` branch (llama.cpp `557d166`, Dec 15, 2026, with the RDNA3 kernels) plus the changes from stbraune's Qwen4 fork that this llama.cpp does not have yet. Ordinary Qwen4 GGUF files work; there is no special model file to prepare.
+The [`qwen38-port`](https://github.com/22Caught/llama.cpp-rdna3-int4/tree/qwen38-port) INT4 port (llama.cpp `557d166`, Dec 15, 2026, with the RDNA3 kernels) plus the changes from stbraune's Qwen4 fork that this llama.cpp does not have yet. Ordinary Qwen4 GGUF files work; there is no special model file to prepare.
 
 | Part | Effect on Qwen4 |
 |---|---|
@@ -26,10 +26,10 @@ The `qwen38-port` branch (llama.cpp `557d166`, Dec 15, 2026, with the RDNA3 kern
 
 ## Step 1: Build
 
-You need Linux and a ROCm release whose clang is LLVM 19 or newer, the same as for `qwen38-port`.
+You need Linux and a ROCm release whose clang is LLVM 19 or newer, the same as for the 27B INT4 port.
 
 ```bash
-git checkout qwen4-port
+git clone https://github.com/22Caught/llama.cpp-rdna3-qwen4 && cd llama.cpp-rdna3-qwen4
 export ROCM_PATH=/opt/rocm
 cmake -S . -B build-qwen4 -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_HIP_COMPILER="$ROCM_PATH/llvm/bin/clang++" \
@@ -56,7 +56,7 @@ This compares every changed kernel with the CPU. All lines must say PASS. If one
 examples/rdna3-qwen4/tune.sh build-qwen4
 ```
 
-From about 16,000 tokens, prompts can be read by the sparse kernel or by the RDNA3 dense one. The switch point in the code was chosen against llama.cpp's own dense kernel, which may be slower than this branch's. `tune.sh` times both on your card and prints the setting to use, if any.
+From about 16,000 tokens, prompts can be read by the sparse kernel or by the RDNA3 dense one. The switch point in the code was chosen against llama.cpp's own dense kernel, which may be slower than the one here. `tune.sh` times both on your card and prints the setting to use, if any.
 
 ## Step 3: Get a model
 
@@ -93,8 +93,8 @@ On the RX 7900 XT, users of other engines report gains that depend on the text: 
 `compare.py` sends the same prompts to each server and times them itself. It also asks for passages of your own text to be copied word for word, which shows how well each option quotes. Use your real documents, long enough for the largest size you test.
 
 ```bash
-# with this branch's server running:
-examples/rdna3-qwen4/compare.py run --name qwen4-port --text doc1.txt doc2.txt --note "ISTA Q3_K, Q8 cache, no drafting"
+# with this build's server running:
+examples/rdna3-qwen4/compare.py run --name rdna3-qwen4 --text doc1.txt doc2.txt --note "ISTA Q3_K, Q8 cache, no drafting"
 # stop it, start the next one, and repeat with another --name (and --url if its port differs)
 examples/rdna3-qwen4/compare.py table
 ```
@@ -107,7 +107,7 @@ examples/rdna3-qwen4/compare.py table
 | stbraune's fork | Same, with `QWEN4_BIN` |
 | Avalon | Use its own installer and settings, then `compare.py` with its `--url`. It moves experts between RAM and VRAM by itself |
 | Your Qwen3.8-27B INT4 | Start it with `examples/rdna3-int4/serve.sh`. Different model: compare quoting as well as speed |
-| This branch without one change | Start `serve.sh` with `GGML_FA_RDNA3_SPARSE=0` (attention) or `GGML_GDN_CHUNK=0` (gated delta net) |
+| This build without one change | Start `serve.sh` with `GGML_FA_RDNA3_SPARSE=0` (attention) or `GGML_GDN_CHUNK=0` (gated delta net) |
 
 Test one size well above 16,000 tokens: sparse attention only takes over for prompts from about that point.
 
