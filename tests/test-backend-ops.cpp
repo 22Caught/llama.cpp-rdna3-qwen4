@@ -17967,6 +17967,11 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
     test_cases.emplace_back(new test_flash_attn_ext(256, 256, 4, {6, 1}, 65536, 512, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
     test_cases.emplace_back(new test_flash_attn_ext(256, 256, 4, {6, 1}, 131072, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
     test_cases.emplace_back(new test_flash_attn_ext(256, 256, 4, {6, 1}, 131072, 512, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
+    // Qwen4-35B-A3B prompt ubatch of 1024 in the cache layout, for the depth where a sparse kernel overtakes a dense one (examples/rdna3-qwen4/tune.sh)
+    for (int64_t kv : {17408, 24576, 32768, 49152, 65536, 98304, 131072}) {
+        test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {8, 1}, kv, 1024, true, false, 0, 0, GGML_PREC_F32,
+            GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 2, 1, 3}, false, false, 2051));
+    }
     // Qwen4-35B-A3B on QSA: 2 KV heads x GQA 8, top-k selection of 2051 cells. Decode, MTP verify of 3 tokens, and a prompt ubatch
     for (int64_t kv : {32768, 150016}) {
         for (auto kvt : {std::make_pair(GGML_TYPE_Q8_0, GGML_TYPE_Q4_0), std::make_pair(GGML_TYPE_F16, GGML_TYPE_F16), std::make_pair(GGML_TYPE_Q8_0, GGML_TYPE_Q8_0), std::make_pair(GGML_TYPE_Q4_0, GGML_TYPE_Q4_0)}) {

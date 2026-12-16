@@ -249,9 +249,10 @@ bool ggml_cuda_flash_attn_ext_rdna3(ggml_backend_cuda_context & ctx, ggml_tensor
     if (sinks || dst->src[5] || Q->type != GGML_TYPE_F32 || !kv_type_ok(K->type) || !kv_type_ok(V->type) || dst->type != GGML_TYPE_F32) { return false; }
     if (Q->ne[0] != FA_D || K->ne[0] != FA_D || V->ne[0] != FA_D || Q->ne[1] < 16) { return false; }
     // Top-k masks (the QSA layers of Qwen4) at depth: this kernel reads the whole context, the sparse tile kernel only the selected cells.
-    // Same rule as ggml_cuda_get_best_fattn_kernel, which sized the f16 scratch space for the sparse kernel. GGML_FA_RDNA3_SPARSE=0 keeps this kernel (A/B).
-    static const bool yield_to_sparse = !getenv("GGML_FA_RDNA3_SPARSE") || atoi(getenv("GGML_FA_RDNA3_SPARSE")) != 0;
-    if (yield_to_sparse && ggml_cuda_flash_attn_ext_tile_shall_use_sparse(cc, dst, int(Q->ne[0]), int(V->ne[0]))) { return false; }
+    // Same rule as ggml_cuda_get_best_fattn_kernel, which sized the f16 scratch space for the sparse kernel. GGML_FA_RDNA3_SPARSE: 0 always keeps this kernel,
+    // a number above 1 keeps it below that many cells (the rule was tuned against upstream's kernel; examples/rdna3-qwen4/tune.sh measures both).
+    static const int64_t sparse_min = getenv("GGML_FA_RDNA3_SPARSE") ? atoll(getenv("GGML_FA_RDNA3_SPARSE")) : 1;
+    if (sparse_min > 0 && K->ne[1] >= sparse_min && ggml_cuda_flash_attn_ext_tile_shall_use_sparse(cc, dst, int(Q->ne[0]), int(V->ne[0]))) { return false; }
     float scale, max_bias, softcap;
     memcpy(&scale, (const float *) dst->op_params + 0, sizeof(float));
     memcpy(&max_bias, (const float *) dst->op_params + 1, sizeof(float));
