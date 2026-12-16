@@ -501,6 +501,7 @@ extern "C" {
         GGML_TENSOR_FLAG_PARAM   =  4, // ...contains trainable parameters
         GGML_TENSOR_FLAG_LOSS    =  8, // ...defines loss for numerical optimization (multiple loss tensors add up)
         GGML_TENSOR_FLAG_COMPUTE = 16, // ...must be computed
+        GGML_TENSOR_FLAG_INT4_ROTATED = 1 << 16, // ...is a weight of a Hadamard-rotated INT4 file (RDNA3 INT4 path, ggml-cuda/int4-wmma.cu)
     };
 
     enum ggml_tri_type {

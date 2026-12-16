@@ -806,7 +806,9 @@ llama_model_loader::llama_model_loader(
     n_tensors = weights_map.size();
 
     // Ossicle INT4 files store their linear weights Hadamard-rotated: the HIP backend must rotate the activations too (ggml-cuda/int4-wmma.cu)
-    if (gguf_find_key(metadata, "ossicle.int4_rotation_block") >= 0) {
+    // the weights are marked one by one, so that an ordinary Q4_0 model in the same process (an MTP or other draft model) is left alone
+    int4_rotated = metadata && gguf_find_key(metadata, "ossicle.int4_rotation_block") >= 0;
+    if (int4_rotated) {
 #ifndef _WIN32
         setenv("GGML_INT4", "3", 0);
 #endif
@@ -1548,6 +1550,9 @@ struct ggml_tensor * llama_model_loader::create_tensor(
 
     struct ggml_tensor * tensor = ggml_dup_tensor(ctx, &t_meta);
     ggml_set_name(tensor, ggml_get_name(&t_meta));
+    if (int4_rotated) {
+        tensor->flags |= GGML_TENSOR_FLAG_INT4_ROTATED;
+    }
 
     if (duplicated) {
         size_data += ggml_nbytes(&t_meta);

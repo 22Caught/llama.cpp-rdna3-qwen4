@@ -1026,7 +1026,8 @@ __global__ __launch_bounds__(32) void k_head_requant(const block_q6_K * __restri
 }
 static void maybe_requant_head(cudaStream_t stream, const ggml_tensor * tensor) {
     const char * option=getenv("GGML_INT4_HEAD_REQUANT");
-    if(!option||tensor->type!=GGML_TYPE_Q6_K||tensor->ne[0]!=5120||tensor->ne[1]!=248320||tensor->ne[2]!=1||tensor->ne[3]!=1||strcmp(tensor->name,"output.weight"))return;
+    // only the head the cache was made from: a draft model can carry a Q6_K head of the same shape
+    if(!option||!(tensor->flags&GGML_TENSOR_FLAG_INT4_ROTATED)||tensor->type!=GGML_TYPE_Q6_K||tensor->ne[0]!=5120||tensor->ne[1]!=248320||tensor->ne[2]!=1||tensor->ne[3]!=1||strcmp(tensor->name,"output.weight"))return;
     ggml_type external_type = GGML_TYPE_COUNT;
     if (!strcmp(option,"iq4_xs")) external_type=GGML_TYPE_IQ4_XS;
     if (external_type != GGML_TYPE_COUNT) {
@@ -1089,7 +1090,8 @@ bool int4_inplace() {
 
 bool inplace_eligible(const ggml_tensor * src0) {
     return int4_mode() >= 2 && int4_inplace() && src0->type == GGML_TYPE_Q4_0 && (src0->ne[0] % 256) == 0 && (src0->ne[1] % TILE_M) == 0 &&
-           src0->ne[2] == 1 && src0->ne[3] == 1 && !src0->view_src && ggml_is_contiguous(src0) && strncmp(src0->name, "blk.", 4) == 0;
+           src0->ne[2] == 1 && src0->ne[3] == 1 && !src0->view_src && ggml_is_contiguous(src0) && strncmp(src0->name, "blk.", 4) == 0 &&
+           (src0->flags & GGML_TENSOR_FLAG_INT4_ROTATED);
 }
 
 Int4Weights get_weights(cudaStream_t stream, const ggml_tensor * src0) {
@@ -1244,7 +1246,8 @@ __global__ __launch_bounds__(32 * NW) void k_mv_rot_rows(const uint8_t * __restr
 } // namespace
 
 bool ggml_cuda_int4_rotated(const ggml_tensor * src0) {
-    return int4_mode() > 0 && src0->type == GGML_TYPE_Q4_0 && (src0->ne[0] % 256) == 0 && strncmp(src0->name, "blk.", 4) == 0;
+    // the flag comes from the model loader: other Q4_0 models in the process (draft models) are not rotated
+    return int4_mode() > 0 && (src0->flags & GGML_TENSOR_FLAG_INT4_ROTATED) && src0->type == GGML_TYPE_Q4_0 && (src0->ne[0] % 256) == 0 && strncmp(src0->name, "blk.", 4) == 0;
 }
 
 void ggml_cuda_int4_rotate(ggml_backend_cuda_context & ctx, const ggml_tensor * src1, float * dst) {

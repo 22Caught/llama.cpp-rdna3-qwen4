@@ -78,6 +78,7 @@ struct llama_model_loader {
     size_t   n_bytes    = 0;
 
     bool use_mmap = false;
+    bool int4_rotated = false; // rotated INT4 file: its weights are marked with GGML_TENSOR_FLAG_INT4_ROTATED
     bool use_direct_io = false;
     bool check_tensors;
     bool no_alloc;
