@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Start llama-server for Qwen4-35B-A3B on one RX 7900 XT. Works with any llama.cpp build, so the same settings can be
+# used to compare this branch with other builds: only QWEN4_BIN changes.
+#
+#   QWEN4_BIN    folder with llama-server (required)
+#   QWEN4_MODEL  first GGUF file of the model (required)
+#   QWEN4_PLE    n-gram table GGUF, if it is not next to the model under its shard name
+#   QWEN4_CTX    context size (default 65536)
+#   QWEN4_KV     cache type for keys and values (default q8_0); QWEN4_KV_V sets values separately (q4_0 saves memory)
+#   QWEN4_MTP    draft tokens from the model's own MTP head (default 2, 0 = off)
+#   QWEN4_DRAFT  MTP head GGUF, for model files that do not contain one
+#   QWEN4_NCMOE  layers whose experts stay in system RAM (default 0: everything on the GPU)
+#   QWEN4_CACHE  MiB of VRAM that cache those experts (only with QWEN4_NCMOE)
+#   QWEN4_UB     prompt batch (default 1024; more is faster for prompts and takes more VRAM)
+#   QWEN4_PORT   port (default 8080)
+# Anything after the script name goes to llama-server as is. --print shows the command without running it.
+set -euo pipefail
+: "${QWEN4_BIN:?Set QWEN4_BIN to the folder that holds llama-server}"
+: "${QWEN4_MODEL:?Set QWEN4_MODEL to the first GGUF file of the model}"
+print=0
+if [[ "${1:-}" == --print ]]; then print=1; shift; fi
+[[ -x "$QWEN4_BIN/llama-server" ]] || { echo "no llama-server in $QWEN4_BIN" >&2; exit 2; }
+[[ -f "$QWEN4_MODEL" ]] || { echo "model file not found: $QWEN4_MODEL" >&2; exit 2; }
+
+kv="${QWEN4_KV:-q8_0}" mtp="${QWEN4_MTP:-2}" ncmoe="${QWEN4_NCMOE:-0}"
+args=(-m "$QWEN4_MODEL" --alias qwen4-35b-a3b --host 127.0.0.1 --port "${QWEN4_PORT:-8080}"
+      -ngl 99 --fit off -np 1 -c "${QWEN4_CTX:-65536}" -fa on -ctk "$kv" -ctv "${QWEN4_KV_V:-$kv}"
+      -b 2048 -ub "${QWEN4_UB:-1024}"
+      # the n-gram table (12-41 GB) is read from disk as needed and never takes VRAM
+      --load-mode mmap --lazy-mode on
+      --cache-ram 2048 --metrics)
+if [[ -n "${QWEN4_PLE:-}" ]]; then
+    [[ -f "$QWEN4_PLE" ]] || { echo "n-gram table not found: $QWEN4_PLE" >&2; exit 2; }
+    args+=(--ple "$QWEN4_PLE")
+fi
+if (( mtp > 0 )); then
+    args+=(--spec-type draft-mtp --spec-draft-n-max "$mtp")
+    if [[ -n "${QWEN4_DRAFT:-}" ]]; then
+        [[ -f "$QWEN4_DRAFT" ]] || { echo "MTP file not found: $QWEN4_DRAFT" >&2; exit 2; }
+        args+=(-md "$QWEN4_DRAFT" -ngld 99)
+    fi
+fi
+if (( ncmoe > 0 )); then
+    args+=(--n-cpu-moe "$ncmoe")
+    if [[ -n "${QWEN4_CACHE:-}" ]]; then args+=(--moe-cache-mib "$QWEN4_CACHE" --moe-cache-cpu-share 0.98); fi
+elif [[ -n "${QWEN4_CACHE:-}" ]]; then
+    echo "QWEN4_CACHE has no effect without QWEN4_NCMOE" >&2
+fi
+export HIP_VISIBLE_DEVICES="${HIP_VISIBLE_DEVICES:-0}"
+if (( print )); then printf '%q ' "$QWEN4_BIN/llama-server" "${args[@]}" "$@"; echo; exit 0; fi
+exec "$QWEN4_BIN/llama-server" "${args[@]}" "$@"

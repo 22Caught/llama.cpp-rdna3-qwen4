@@ -1,3 +1,18 @@
+# Qwen4-35B-A3B on the RX 7900 XT (`qwen4-port`)
+
+This branch runs ordinary **Qwen4-35B-A3B** GGUF files on an AMD RX 7900 XT. It is the `qwen38-port` branch (llama.cpp `557d166` with Sachin Mahesh's RDNA3 kernels) plus the Qwen4 changes from [stbraune's fork](https://github.com/stbraune/llama.cpp-qwen4-gfx1100) that this llama.cpp does not have yet.
+
+> **Status: experimental and not yet run on a GPU.** Run `examples/rdna3-qwen4/selftest.sh` before trusting its output.
+
+- [Setup and comparison guide](docs/rdna3-qwen4/SETUP.md): build, check, serve, and compare with other engines
+- [THIRD_PARTY.md](THIRD_PARTY.md): where every part comes from, and its licence (all added code is MIT)
+
+This port was made with AI assistance (Claude) and has not been reviewed line by line by a human GPU developer. It is not affiliated with or endorsed by the authors of the forks it builds on.
+
+---
+
+*Everything below is the README of the `qwen38-port` branch. Its INT4 instructions are for Qwen3.8-27B and do not apply to Qwen4.*
+
 # RDNA3 INT4 speed path for Qwen3.8-27B, ported to current llama.cpp
 
 This branch, `qwen38-port`, brings **Sachin Mahesh's rotated GPTQ INT4 inference path for the AMD Radeon RX 7900 XT** onto a recent llama.cpp (commit [`557d166`](https://github.com/ggml-org/llama.cpp/commit/557d16642f31c0de2a1781b6b5a2d9ab403e83c3), Dec 15, 2026). It is ready to build, and it comes with a step-by-step setup guide for making the model file and running it. The same change is also included as a single patch, [`docs/rdna3-int4/rdna3-int4-qwen27b.patch`](docs/rdna3-int4/rdna3-int4-qwen27b.patch), for applying to official llama.cpp. This is the **December 15, 2026 revision**; see [what changed](#revision-of-december-15-2026).
