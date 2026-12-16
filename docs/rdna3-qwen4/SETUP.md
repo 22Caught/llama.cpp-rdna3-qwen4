@@ -127,6 +127,7 @@ Qwen4 is reported to slip Chinese or English words into other languages. There i
 
 - Every changed GPU file compiles to RDNA3 (gfx1100) machine code with clang 18 and AMD's public ROCm 6.4.3 headers. A planted mistake was caught. `int4-wmma.cu` needs a newer clang, so it was only type-checked, with stand-ins for three newer built-ins.
 - The server, tools and tests build and link on the CPU. The Qwen4 graph change gives bit-identical output to the original on a small synthetic Qwen4 model (582 tokens, prompt and token by token). The new operator tests run on the CPU.
-- Both models' operation order was listed: the new fused steps match Qwen4's and do not occur in the 27B's. Rotated-file marking was checked in both load orders. The 27B launcher with a separate MTP file was run on the CPU with a tiny random model, and gave the same text as without it.
+- Both models' operation order was listed: the new fused steps match Qwen4's and do not occur in the 27B's. Rotated-file marking was checked in both load orders. Both launchers were run on the CPU with tiny random models: by default nothing is drafted, and with drafting turned on the text is the same.
+- A build folder that already held the web chat page was rebuilt with the two flags: the page is gone and the API still answers.
 - `serve.sh` and `compare.py` were run against a real llama-server with a tiny random model, and `compare.py` against a simulated server of known speed. The self-test reports a failure when there is no GPU.
 - Not checked: anything on a GPU. Correct results, speed, memory use, and whether each fusion applies to the real model are for steps 2 and 5 to show.

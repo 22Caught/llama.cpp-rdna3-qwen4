@@ -245,7 +245,7 @@ Finally, confirm the Q8 cache does not hurt quality: run the quality perplexity 
 
 ## Settings for accurate document work
 
-For faithful quoting and facts from documents, use the `quality` preset, keep every document inside the context, and keep the temperature low. N-gram speculative decoding is safe to leave on: the full model checks every guessed token, and with the quality preset that check uses the same 8-bit precision as normal writing. MTP drafting is also possible, with a separate draft file; it is off by default, see below.
+For faithful quoting and facts from documents, use the `quality` preset, keep every document inside the context, and keep the temperature low. Speculative decoding is off by default, in both of its forms: n-gram (no extra file) and MTP (a separate draft file). Either is an option for faster writing; see below.
 
 | Setting | Recommended | Why |
 |---|---|---|
@@ -254,17 +254,19 @@ For faithful quoting and facts from documents, use the `quality` preset, keep ev
 | Temperature | Low for document questions; the model card's default for open discussion | Less randomness keeps answers closer to the source text. |
 | `INT4_KV` | `q8_0`; `f16` to rule the cache out on short documents | Q8 is close to lossless (expected within about 0.5% of F16). |
 | `INT4_HEAD` | Leave unset; build with --embd q8_0 (Step 3) | An 8-bit output layer is close to lossless for rare scripts and exact wording. It uses about 0.3 GB more VRAM than the 6-bit layer with the head cache and costs about 4% of decode speed. |
-| `--spec-type ngram-simple` | On | Every guess is checked by the full model; speeds up quotes from earlier text. Pair it with the quality preset: under fast, long guesses are checked with 4-bit math. |
+| Speculative decoding | Off (the default); `--spec-type ngram-simple` is the simplest option | It guesses from earlier text, so it mainly speeds up quoting. The full model checks every guess. Pair it with the quality preset: under fast, long guesses are checked with 4-bit math. |
 | Calibration (Step 3) | 512 × 2,048 samples, --act-order --sequential; the multilingual mix if you read other languages | Long samples protect long-document reading; the mix also protects reading in languages other than English. |
 
 Example launch for document work:
 
 ```bash
 INT4_KV=q8_0 INT4_CTX=98304 INT4_CKPT=8 GGML_INT4_PREFILL=quality \
-  examples/rdna3-int4/serve.sh --spec-type ngram-simple
+  examples/rdna3-int4/serve.sh
 ```
 
-**Faster writing with speculative decoding (optional, off by default, not yet run on a GPU).** The INT4 file has no MTP layer, but llama.cpp can take one from a separate, ordinary file. The model guesses two tokens ahead and checks them in one pass; the INT4 kernel reads the weights once for the whole check. The full model still decides every token. On an NVIDIA card, with an ordinary 4-bit 27B, MTP [was measured](https://computingforgeeks.com/qwen4-vs-qwen3-8-27b/) at 82 instead of 47 tokens/s on prose. The gain on this setup is unknown.
+To add n-gram drafting, put `--spec-type ngram-simple` at the end of that command.
+
+**MTP drafting (optional, off by default, not yet run on a GPU).** The INT4 file has no MTP layer, but llama.cpp can take one from a separate, ordinary file. The model guesses two tokens ahead and checks them in one pass; the INT4 kernel reads the weights once for the whole check. The full model still decides every token. On an NVIDIA card, with an ordinary 4-bit 27B, MTP [was measured](https://computingforgeeks.com/qwen4-vs-qwen3-8-27b/) at 82 instead of 47 tokens/s on prose. The gain on this setup is unknown.
 
 To turn it on, set `INT4_MTP` to the draft file; leave it unset to turn it off:
 
@@ -321,7 +323,7 @@ python tools/rdna3-int4-quant/rotate_quantize_split.py qwen35-9b-rotq4-gptq.gguf
 export INT4_MODEL="$PWD/qwen35-9b-rotq4-gptq.gguf"; unset INT4_HEAD
 examples/rdna3-int4/verify.sh --wiki wiki.test.raw
 INT4_ALIAS=qwen3.5-9b-int4 INT4_KV=q8_0 INT4_CTX=262144 INT4_CKPT=8 GGML_INT4_PREFILL=quality \
-  examples/rdna3-int4/serve.sh --spec-type ngram-simple
+  examples/rdna3-int4/serve.sh
 ```
 
 The same calibration file, English `wiki.train.raw` or the multilingual `calib_mix.txt`, works for all three models.
