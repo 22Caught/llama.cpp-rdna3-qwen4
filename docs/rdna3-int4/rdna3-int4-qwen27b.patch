@@ -1,4 +1,4 @@
-From 52bcf80e188830179e799fa9fbe550c1b74be207 Mon Sep 17 00:00:00 2001
+From 27606647a7c1dad885c1099bab183f0df19faac2 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 15 Dec 2026 14:09:25 -0500
 Subject: [PATCH] rdna3 int4: port the remaining speed path onto llama.cpp
@@ -20,7 +20,7 @@ Assisted-by: Claude
  examples/rdna3-int4/preflight.sh              |  342 ++++
  examples/rdna3-int4/quantize_head.cpp         |   35 +
  examples/rdna3-int4/run.sh                    |   23 +
- examples/rdna3-int4/serve.sh                  |   11 +
+ examples/rdna3-int4/serve.sh                  |   13 +
  examples/rdna3-int4/verify.sh                 |  394 +++++
  ggml/src/ggml-cuda/fattn-rdna3.cu             |  293 ++++
  ggml/src/ggml-cuda/fattn-rdna3.cuh            |    6 +
@@ -41,7 +41,7 @@ Assisted-by: Claude
  tools/rdna3-int4-quant/make_pairs.py          |  134 ++
  tools/rdna3-int4-quant/mix_calib.py           |  106 ++
  .../rdna3-int4-quant/rotate_quantize_split.py |  127 ++
- 25 files changed, 4281 insertions(+), 5 deletions(-)
+ 25 files changed, 4283 insertions(+), 5 deletions(-)
  create mode 100755 examples/rdna3-int4/preflight.sh
  create mode 100644 examples/rdna3-int4/quantize_head.cpp
  create mode 100755 examples/rdna3-int4/run.sh
@@ -472,7 +472,7 @@ index 00000000..2c594a5f
 +}
 diff --git a/examples/rdna3-int4/run.sh b/examples/rdna3-int4/run.sh
 new file mode 100755
-index 00000000..73a9b992
+index 00000000..15d1c56c
 --- /dev/null
 +++ b/examples/rdna3-int4/run.sh
 @@ -0,0 +1,23 @@
@@ -489,7 +489,7 @@ index 00000000..73a9b992
 +esac
 +export HIP_VISIBLE_DEVICES="${HIP_VISIBLE_DEVICES:-0}"
 +# GGML_INT4 is left to the model loader: it turns the INT4 path on (GGML_INT4=3) only for files tagged as rotated INT4, so a
-+# standard GGUF started through this script runs normally; set GGML_INT4=0 to force the path off
++# standard GGUF started through this script runs normally. Don't set it yourself: a rotated file with the path off gives wrong output
 +export GGML_INT4_INPLACE=1 GGML_INT4_27B_ROWS=4
 +export GGML_INT4_PREFILL="${GGML_INT4_PREFILL:-fast}"
 +if [[ -n "${INT4_HEAD:-}" ]]; then
@@ -501,21 +501,23 @@ index 00000000..73a9b992
 +exec "$INT4_BIN/$tool" -m "$INT4_MODEL" -ngl 99 -t 12 "$@"
 diff --git a/examples/rdna3-int4/serve.sh b/examples/rdna3-int4/serve.sh
 new file mode 100755
-index 00000000..295d6f36
+index 00000000..e2a7df1f
 --- /dev/null
 +++ b/examples/rdna3-int4/serve.sh
-@@ -0,0 +1,11 @@
+@@ -0,0 +1,13 @@
 +#!/usr/bin/env bash
 +set -euo pipefail
 +script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 +# INT4_KV: f16 or q8_0 (the default build includes the Q8 cache kernels), INT4_CTX: context size,
 +# INT4_ALIAS: model name the server reports, INT4_CKPT: recurrent-state checkpoints kept in host RAM (0 = fastest prompt processing, more lets long chats reuse the cache)
++# Every layer stays on the GPU (-ngl 99 in run.sh) and the context is fixed by -c, so llama.cpp's automatic fitting is off: it only
++# adjusts settings left unset. If the context does not fit, the server stops at start-up with an out-of-memory error; lower INT4_CTX.
 +kv="${INT4_KV:-f16}"
 +exec "$script_dir/run.sh" llama-server \
 +    --alias "${INT4_ALIAS:-qwen3.8-27b-int4}" --host 127.0.0.1 --port 8080 \
 +    -tb 12 -b 2048 -ub 512 -c "${INT4_CTX:-65536}" -np 1 -ctk "$kv" -ctv "$kv" -fa on \
 +    --metrics --perf --timeout 3600 --no-cache-idle-slots --cache-ram 0 \
-+    --ctx-checkpoints "${INT4_CKPT:-0}" --fit on --fit-target 664 --spec-type none "$@"
++    --ctx-checkpoints "${INT4_CKPT:-0}" --fit off --spec-type none "$@"
 diff --git a/examples/rdna3-int4/verify.sh b/examples/rdna3-int4/verify.sh
 new file mode 100755
 index 00000000..56037d9b

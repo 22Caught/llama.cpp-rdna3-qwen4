@@ -214,7 +214,7 @@ The launcher uses 12 CPU threads; add `-t <your core count>` at the end if your 
 
 The patch keeps the RDNA3 speedups with a Q8 cache. The prefill attention kernel reads Q8 directly, and for writing, llama.cpp added its own Q8 attention kernel for RDNA3 on Dec 14. A Q8 cache costs about 34 KB per token (F16: 64 KB), so it roughly doubles your context. It also speeds up decode at long context, because each new token re-reads the whole cache: at 100k tokens that is about 3.4 GB per token with Q8 versus 6.5 GB with F16.
 
-Best-estimate context on 20 GB (model with the 8-bit output layer about 15.8 GB; the 6-bit layer with the head cache is about 0.3 GB smaller, because the cache overwrites that layer in place; 0.65 GB headroom kept by `--fit-target`):
+Best-estimate context on 20 GB (model with the 8-bit output layer about 15.8 GB; the 6-bit layer with the head cache is about 0.3 GB smaller, because the cache overwrites that layer in place; about 0.65 GB left free for the driver):
 
 | Setup | Free for context | Q8 context |
 |---|---|---|
