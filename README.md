@@ -24,14 +24,17 @@ The base is llama.cpp [`557d166`](https://github.com/ggml-org/llama.cpp/commit/5
 
 | Change | What it is for | From |
 |---|---|---|
-| Sparse attention on RDNA | Qwen4 picks about 2,000 cells out of the whole context. Without this, RDNA3 reads all of it and slows down as the context grows | stbraune |
+| Sparse attention on RDNA | Qwen4 picks about 2,000 cells out of the whole context. In llama.cpp `557d166`, RDNA3 reads all of it and slows down as the context grows | stbraune |
 | Converters for selected rows of a Q4 or Q5 cache | Keeps such a cache from being converted in full for every token | stbraune |
 | Faster top-k, fused hyper-connection steps, matrix-vector tuning | Less time per token | stbraune |
 | Chunked gated-delta-net prompt kernel | Faster prompt reading in 30 of the 40 layers | Sachin Mahesh |
 | Server prompt cache fix | Keeps the conversation you are about to return to | stbraune |
 | RDNA3 attention kernel steps aside for the sparse one, with an adjustable switch point | Lets the two forks' kernels work together | this repository |
 | INT4 weights marked per file | An ordinary model is never mistaken for a rotated INT4 one, even when both are loaded | this repository |
+| Fix for one-token expert products ([#32159](https://github.com/ggml-org/llama.cpp/pull/32159)) | An expert whose row count is not a multiple of 8 could overwrite its neighbour's result. Qwen4's experts are multiples of 8, so it was not affected | official llama.cpp, Dec 16 |
 | Launcher, GPU self-test, tuning and comparison scripts | Setting up, checking and measuring | this repository |
+
+**Official llama.cpp has moved on.** On Dec 18, 2026 it gained its own sparse attention for RDNA3 ([#32741](https://github.com/ggml-org/llama.cpp/pull/32741)). As of Dec 23 it uses it to read prompts, and to write with an F16 cache; with a Q8 cache it still reads the whole context for every word it writes. The gap to today's version is therefore smaller than the table suggests, so compare against a fresh build of it.
 
 stbraune measured 63-68 tokens/s at 100k-200k context on his own RX 7900 XT and build. That is his result, not a measurement of this repository.
 

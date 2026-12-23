@@ -1,6 +1,6 @@
 # Qwen4-35B-A3B on an RX 7900 XT: setup and comparison guide
 
-Last updated Dec 16, 2026. Origins and licences are in [THIRD_PARTY.md](../../THIRD_PARTY.md).
+Last updated Dec 23, 2026. Origins and licences are in [THIRD_PARTY.md](../../THIRD_PARTY.md).
 
 > **Status: experimental, never run on a GPU.** It was prepared on a machine without one. Run the self-test in step 2 before you trust its output or its speed.
 
@@ -10,7 +10,7 @@ The [`qwen38-port`](https://github.com/22Caught/llama.cpp-rdna3-int4/tree/qwen38
 
 | Part | Effect on Qwen4 |
 |---|---|
-| Sparse attention on RDNA | Qwen4's attention layers pick about 2,000 cells out of the whole context. Without this, RDNA3 reads all of it, and speed falls as the context grows |
+| Sparse attention on RDNA | Qwen4's attention layers pick about 2,000 cells out of the whole context. In llama.cpp `557d166`, RDNA3 reads all of it, and speed falls as the context grows |
 | Selected-row conversion for Q4/Q5 caches | Keeps a Q4 cache from being converted in full for every token (llama.cpp already does this for Q8) |
 | Faster top-k, fused hyper-connection steps, matrix-vector tuning | Less time per token |
 | Chunked gated-delta-net prefill (from the original fork) | Faster prompt reading in 30 of the 40 layers |
@@ -22,7 +22,7 @@ The [`qwen38-port`](https://github.com/22Caught/llama.cpp-rdna3-int4/tree/qwen38
 
 **Left out of stbraune's fork:** the two MTP fixes and the row conversion for Q8 (already in llama.cpp), the ADD-SOFTPLUS-MUL fusion (llama.cpp's own gated-delta-net fusion covers it when writing), and the opt-in switches and profiling he measured as neutral or left off.
 
-**Not measured:** any speed. stbraune measured 63-68 tokens/s at 100k-200k context on his 7900 XT, 38-70% above official llama.cpp of Dec 6, with most experts in system RAM. llama.cpp has improved since, so expect a smaller gap over today's version.
+**Not measured:** any speed. stbraune measured 63-68 tokens/s at 100k-200k context on his 7900 XT, 38-70% above official llama.cpp of Dec 6, with most experts in system RAM. llama.cpp has improved since, so expect a smaller gap over today's version: on Dec 18, 2026 it gained its own sparse attention for RDNA3 ([#32741](https://github.com/ggml-org/llama.cpp/pull/32741)). As of Dec 23 it uses it to read prompts, and to write with an F16 cache, but not to write with a Q8 cache.
 
 ## Step 1: Build
 
@@ -99,12 +99,14 @@ examples/rdna3-qwen4/compare.py run --name rdna3-qwen4 --text doc1.txt doc2.txt 
 examples/rdna3-qwen4/compare.py table
 ```
 
+`compare.py` measures how many tokens your text really holds, so the sizes are close to what you ask for even when the script changes along the way. If a server refuses a size or stops, the sizes finished before it are kept.
+
 **Keep it fair.** Run one server at a time, with the same model file, context size and cache type, and speculative decoding off in all of them or on in all of them (Avalon and Strata turn it on themselves). Where an engine needs its own file, as Strata does, say so in `--note`.
 
 | Compare with | How |
 |---|---|
-| Official llama.cpp | Build it with the same flags, then use `serve.sh` with `QWEN4_BIN` pointing at it |
-| stbraune's fork | Same, with `QWEN4_BIN` |
+| Official llama.cpp, today's version | The most important comparison. Build it with the same flags, then use `serve.sh` with `QWEN4_BIN` pointing at it. Run it with the Q8 cache and once more with `QWEN4_KV=f16`, which lets it use sparse attention while writing (about 0.6 GB more at 64k context) |
+| stbraune's fork | Same, with `QWEN4_BIN`. Its repository could not be reached on Dec 23, 2026 |
 | Avalon | Use its own installer and settings, then `compare.py` with its `--url`. It moves experts between RAM and VRAM by itself |
 | Your Qwen3.8-27B INT4 | Start it with `examples/rdna3-int4/serve.sh`. Different model: compare quoting as well as speed |
 | This build without one change | Start `serve.sh` with `GGML_FA_RDNA3_SPARSE=0` (attention) or `GGML_GDN_CHUNK=0` (gated delta net) |
@@ -130,4 +132,5 @@ Qwen4 is reported to slip Chinese or English words into other languages. There i
 - Both models' operation order was listed: the new fused steps match Qwen4's and do not occur in the 27B's. Rotated-file marking was checked in both load orders. Both launchers were run on the CPU with tiny random models: by default nothing is drafted, and with drafting turned on the text is the same.
 - A build folder that already held the web chat page was rebuilt with the two flags: the page is gone and the API still answers.
 - `serve.sh` and `compare.py` were run against a real llama-server with a tiny random model, and `compare.py` against a simulated server of known speed. The self-test reports a failure when there is no GPU.
+- On Dec 23: the official fix for one-token expert products was added with its tests, which pass on the CPU, and the changed file passes the compile check for gfx1100. `compare.py` was tested with a text that switches between English and Greek, a context that is too small, and a server that is gone.
 - Not checked: anything on a GPU. Correct results, speed, memory use, and whether each fusion applies to the real model are for steps 2 and 5 to show.

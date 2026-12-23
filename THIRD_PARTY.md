@@ -1,15 +1,16 @@
 # Where the code in this repository comes from
 
-This lists the origin and licence of everything this repository adds to official llama.cpp, and the licence points worth knowing before you share a build. It records what the licence files say (checked Dec 16, 2026); it is not legal advice.
+This lists the origin and licence of everything this repository adds to official llama.cpp, and the licence points worth knowing before you share a build. It records what the licence files say (checked Dec 23, 2026); it is not legal advice.
 
 ## Code
 
 | Source | Commit | Licence | What is used |
 |---|---|---|---|
 | [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) | `557d166` | MIT, (c) 2023-2026 The ggml authors | The base, including its Qwen4 support |
+| [ggml-org/llama.cpp #32159](https://github.com/ggml-org/llama.cpp/pull/32159) (Cary Palmer) | `4e3b93a` | MIT | A later fix for one-token expert products, as its own commit with its original author |
 | [SILVERTHRONE32/llama.cpp-rdna3-int4](https://github.com/SILVERTHRONE32/llama.cpp-rdna3-int4) (Sachin Mahesh) | `5e851d6` | MIT | RDNA3 kernels: chunked gated-delta-net prefill, prompt attention, INT4 (the INT4 part is not used by Qwen4) |
 | [22Caught/llama.cpp-rdna3-int4](https://github.com/22Caught/llama.cpp-rdna3-int4/tree/qwen38-port), branch `qwen38-port` | `ea96735` | MIT | The port of those kernels that this repository builds on |
-| [stbraune/llama.cpp-qwen4-gfx1100](https://github.com/stbraune/llama.cpp-qwen4-gfx1100) | `06695db` | MIT | The Qwen4 changes in the table below |
+| [stbraune/llama.cpp-qwen4-gfx1100](https://github.com/stbraune/llama.cpp-qwen4-gfx1100) | `06695db` | MIT | The Qwen4 changes in the table below. His repository could not be reached on Dec 23, 2026; the copy used here was taken on Dec 16 and carries the MIT licence |
 
 Each change taken from stbraune's fork is its own commit with its original author, and names the commit it came from:
 
