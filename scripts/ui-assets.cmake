@@ -679,6 +679,12 @@ endif()
 # ---------------------------------------------------------------------------
 # 4. Fallback: warn about stale or missing assets, then emit whatever we have
 # ---------------------------------------------------------------------------
+if(NOT BUILD_UI AND NOT HF_ENABLED)
+    # both sources are off, so no UI is wanted: a page left in this build folder by an earlier build must not be embedded either
+    message(STATUS "UI: turned off, building without an embedded UI")
+    emit_files("${DIST_DIR}-none")
+    return()
+endif()
 if(NOT provisioned)
     if(EXISTS "${DIST_DIR}/index.html")
         message(WARNING "UI: provisioning failed; embedding stale assets from ${DIST_DIR}")
