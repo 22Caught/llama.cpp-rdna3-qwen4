@@ -6,6 +6,7 @@
 #include "ggml-cuda/common-fastdiv.cuh"
 #include "ggml-cuda/convert.cuh"
 #include "ggml-cuda/norm.cuh"
+#include "ggml-cuda/gdn-chunk-rdna3.cuh"
 
 #include <cstdint>
 
@@ -432,7 +433,37 @@ static ggml_cuda_gdn_mma_args<T> ggml_cuda_gdn_mma_args_from_tensor(const ggml_t
     };
 }
 
+// RDNA3: whether the chunked kernel of gdn-chunk-rdna3.cuh runs dst, a long ubatch that llama.cpp's own chunked kernel leaves to the
+// kernel that takes the tokens one by one. GGML_GDN_CHUNK=0 turns it off.
+static bool gdn_chunk_applies(int device, const ggml_tensor * dst, const ggml_cuda_gated_delta_net_fused_cache * cache) {
+#if defined(GGML_USE_HIP)
+    const ggml_tensor * q = dst->src[0];
+    const ggml_tensor * k = dst->src[1];
+    const ggml_tensor * v = dst->src[2];
+    if (gdn_chunk_mode() == 0 || !GGML_CUDA_CC_IS_RDNA3(ggml_cuda_info().devices[device].cc) ||
+        q->type != GGML_TYPE_F32 || k->type != GGML_TYPE_F32 || v->type != GGML_TYPE_F32 ||
+        v->ne[0] != GDN_D || q->ne[0] != GDN_D || dst->src[3]->ne[0] != 1 || ggml_get_op_params_i32(dst, 0) > 1 ||
+        v->ne[2] < gdn_chunk_min_tok()) {
+        return false;
+    }
+    if (dst->src[6] != nullptr && (ggml_get_op_params_i32(dst, 2) != 0 || (cache != nullptr && cache->in_dst[0] != nullptr))) {
+        return false; // a replay that keeps the new tokens pending, or stores their inputs
+    }
+    ggml_cuda_gdn_mma_args<float> args = ggml_cuda_gdn_mma_args_from_tensor<float>(dst);
+    args.state_out = (float *) dst->data;
+    return !ggml_cuda_gdn_mma_supported(device, args);
+#else
+    GGML_UNUSED(device);
+    GGML_UNUSED(dst);
+    GGML_UNUSED(cache);
+    return false;
+#endif // GGML_USE_HIP
+}
+
 bool ggml_cuda_gated_delta_net_prologue_supported(int device, const ggml_tensor * dst, const ggml_cuda_gated_delta_net_fused_cache & cache) {
+    if (gdn_chunk_applies(device, dst, &cache)) {
+        return false;
+    }
     const ggml_tensor * v = dst->src[2];
     if (v->ne[0] != 128 || dst->src[3]->ne[0] != 1 || ggml_get_op_params_i32(dst, 0) > 1) {
         return false;
@@ -591,6 +622,24 @@ static void ggml_cuda_op_gated_delta_net_t(
         }
         return;
     }
+
+#if defined(GGML_USE_HIP)
+    if constexpr (std::is_same_v<T, float>) {
+        if (gdn_chunk_applies(ctx.device, dst, cache)) {
+            const float * s_chunk = s_d;
+            if (src_pend) {
+                // as for llama.cpp's chunked kernel below: replay the pending tokens into the state output, then run the new tokens from there in place
+                gdn_replay_args rep_only = rep;
+                rep_only.keep = true;
+                GDN_LAUNCH_N(false, false, true, 0, rep_only);
+                s_chunk = state_d;
+            }
+            gdn_chunk_launch(ctx, q_d, k_d, v_d, g_d, b_d, s_chunk, dst_d, state_d,
+                S_v, H, n_tokens, n_seqs, sq1, sq2, sq3, sv1, sv2, sv3, sb1, sb2, sb3, neqk1, rq3, scale, stream);
+            return;
+        }
+    }
+#endif // GGML_USE_HIP
 
     if (!src_pend) {
         ggml_cuda_gdn_mma_args<T> args = ggml_cuda_gdn_mma_args_from_tensor<T>(dst);
