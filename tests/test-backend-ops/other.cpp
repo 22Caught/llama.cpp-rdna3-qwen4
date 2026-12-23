@@ -4024,6 +4024,10 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
             test_cases.emplace_back(new test_dsv4_hc_post(31, 17, identity, gated, true, GGML_TYPE_BF16));
         }
     }
+    // the scale -> sigmoid -> scale gate chain on a strided post, as qwen4exp builds it with separate scales
+    test_cases.emplace_back(new test_dsv4_hc_post(2048,  1, true, true, true, GGML_TYPE_F32,  true));
+    test_cases.emplace_back(new test_dsv4_hc_post(2048, 21, true, true, true, GGML_TYPE_F32,  true));
+    test_cases.emplace_back(new test_dsv4_hc_post(31,   17, true, true, true, GGML_TYPE_BF16, true));
     // the sigmoid -> scale gate chain on a strided post, as qwen4exp builds it
     test_cases.emplace_back(new test_dsv4_hc_post(31, 17, true, true, false, GGML_TYPE_F32,  true));
     test_cases.emplace_back(new test_dsv4_hc_post(31, 17, true, true, false, GGML_TYPE_BF16, true));
@@ -5247,6 +5251,12 @@ void add_perf_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
         for (auto nrows : {1, 2, 4, 8, 16, 32}) {
             test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {cols, nrows, 1, 1}, 2048));
             test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {cols, nrows, 1, 1}, 2048, true));
+        }
+    }
+    // Qwen4-35B-A3B decode: blocks of 4 cells give n_kv/4 columns and k = 2048/4
+    for (auto cols : {8384, 37500, 65536}) {
+        for (auto nrows : {1, 3}) {
+            test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {cols, nrows, 1, 1}, 512));
         }
     }
     // bitonic vs radix crossover

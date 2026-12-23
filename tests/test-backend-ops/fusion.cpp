@@ -341,6 +341,76 @@ struct test_rms_norm_mul_rope : public test_case {
     }
 };
 
+// GGML_OP_SCALE + GGML_UNARY_OP_SILU (qwen4exp hc low-rank path, src is a row view)
+struct test_scale_silu : public test_case {
+    const std::array<int64_t, 4> ne;
+    const int64_t pad;
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return "SCALE_SILU";
+    }
+
+    bool run_whole_graph() override { return true; }
+
+    std::string vars() override {
+        return VARS_TO_STR2(ne, pad);
+    }
+
+    test_scale_silu(std::array<int64_t, 4> ne = {256, 3, 1, 1}, int64_t pad = 4) : ne(ne), pad(pad) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * a = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, ne[0] + pad, ne[1], ne[2], ne[3]);
+        ggml_set_param(a);
+        ggml_set_name(a, "a");
+
+        ggml_tensor * v = ggml_view_4d(ctx, a, ne[0], ne[1], ne[2], ne[3], a->nb[1], a->nb[2], a->nb[3], 0);
+        ggml_tensor * out = ggml_silu(ctx, ggml_scale(ctx, v, 0.25f));
+        ggml_set_name(out, "out");
+
+        return out;
+    }
+};
+
+// GGML_UNARY_OP_SIGMOID + GGML_OP_MUL + GGML_OP_ADD (qwen4exp shared expert gate)
+struct test_sigmoid_mul_add : public test_case {
+    const std::array<int64_t, 2> ne;
+    const bool row_gate;
+    const bool add_self; // ADD(mul, mul), must not be fused
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return "SIGMOID_MUL_ADD";
+    }
+
+    bool run_whole_graph() override { return true; }
+
+    std::string vars() override {
+        return VARS_TO_STR3(ne, row_gate, add_self);
+    }
+
+    test_sigmoid_mul_add(std::array<int64_t, 2> ne = {2048, 3}, bool row_gate = true, bool add_self = false)
+        : ne(ne), row_gate(row_gate), add_self(add_self) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * g = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, row_gate ? 1 : ne[0], ne[1]);
+        ggml_tensor * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, ne[0], ne[1]);
+        ggml_set_param(g); ggml_set_param(x);
+
+        ggml_tensor * mul = ggml_mul(ctx, x, ggml_sigmoid(ctx, g));
+        ggml_tensor * a   = mul;
+        if (!add_self) {
+            a = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, ne[0], ne[1]);
+            ggml_set_param(a);
+        }
+
+        ggml_tensor * out = ggml_add(ctx, a, mul);
+        ggml_set_name(out, "out");
+
+        return out;
+    }
+};
+
 // GGML_OP_SCALE + GGML_UNARY_OP_TANH + GGML_OP_SCALE
 struct test_softcap : public test_case {
     const ggml_type type;
@@ -4468,6 +4538,13 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
         }
     } // view test
     test_cases.emplace_back(new test_softcap(GGML_TYPE_F32, {10, 10, 10, 10}, 50.0f));
+    for (int64_t nt : { 1, 3, 77 }) {
+        test_cases.emplace_back(new test_scale_silu({256, nt, 1, 1}, 4));
+        test_cases.emplace_back(new test_scale_silu({256, nt, 1, 1}, 0));
+        test_cases.emplace_back(new test_sigmoid_mul_add({2048, nt}, true));
+        test_cases.emplace_back(new test_sigmoid_mul_add({2048, nt}, false));
+        test_cases.emplace_back(new test_sigmoid_mul_add({2048, nt}, false, true));
+    }
 
     for (float eps : { 0.0f, 1e-6f, 1e-4f, 1e-1f, 10.f }) {
         for (uint32_t n : { 64, 1025 }) {
