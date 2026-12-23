@@ -769,6 +769,9 @@ static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int
         // streamed from VRAM, 8 types: at 4 columns 9-20% less time, 19-39% at 8 columns; at 2 columns 9-15% less
         // for the IQ2/IQ3 types and Q3_K, 2-5% more for IQ4_XS, Q5_K and Q6_K. 2 rows gains less at 4 and 8 columns.
         // small K at one column: one row per warp, as on the generic table
+        if (type == GGML_TYPE_TQ1_0 && ncols_dst > 1) {
+            return 1; // 4 rows do not fit in the registers
+        }
         return ncols_dst == 1 ? (small_k ? nwarps : 1) : 4;
     }
     return 1;
