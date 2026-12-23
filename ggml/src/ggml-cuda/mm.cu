@@ -1,8 +1,6 @@
 #include "common-arch.cuh"
 #include "common-context.cuh"
 #include "mm.cuh"
-#include "int4-wmma.cuh"
-#include "mm-skinny-rdna3.cuh"
 #include "convert.cuh"
 #include "fp8.cuh"
 #include "fusion.cuh"
@@ -11,6 +9,7 @@
 #include "mmq-few.cuh"
 #include "mmvf.cuh"
 #include "mmvq.cuh"
+#include "mm-small-k.cuh"
 
 #include <cctype>
 #include <cstring>
@@ -263,43 +262,82 @@ static bool ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
                 cu_compute_type,
                 CUBLAS_GEMM_DEFAULT_TENSOR_OP));
     } else {
-        // use cublasGemmBatchedEx
-        const int64_t ne23 = ne12*ne13;
+        const size_t nb02_eff = s02 * sizeof(cuda_t);
+        const size_t nb03_eff = s03 * sizeof(cuda_t);
+        const size_t nb12_eff = s12 * sizeof(cuda_t);
+        const size_t nb13_eff = s13 * sizeof(cuda_t);
 
-        ggml_cuda_pool_alloc<const void *> ptrs_src(ctx.pool(), 2*ne23);
-        ggml_cuda_pool_alloc<      void *> ptrs_dst(ctx.pool(), 1*ne23);
+        // cublasGemmBatchedEx receives device pointer arrays and cannot inspect per-batch alignment on the host;
+        // on architectures with 16-byte-aligned kernels (e.g. Blackwell TMA), unaligned batch pointers silently corrupt results.
+        const bool batched_ptrs_aligned =
+            ((uintptr_t) src0_ptr % 16 == 0) && (ne02 == 1 || nb02_eff % 16 == 0) && (ne03 == 1 || nb03_eff % 16 == 0) &&
+            ((uintptr_t) src1_ptr % 16 == 0) && (ne12 == 1 || nb12_eff % 16 == 0) && (ne13 == 1 || nb13_eff % 16 == 0) &&
+            ((uintptr_t)  dst_ptr % 16 == 0) && (ne12 == 1 || nbd2     % 16 == 0) && (ne13 == 1 || nbd3     % 16 == 0);
 
-        const size_t src_type_size = sizeof(cuda_t);
+        if (batched_ptrs_aligned) {
+            // use cublasGemmBatchedEx
+            const int64_t ne23 = ne12*ne13;
 
-        const int threads_x = 16;
-        const int threads_y = 16;
-        const dim3 block_dims(threads_x, threads_y);
+            ggml_cuda_pool_alloc<const void *> ptrs_src(ctx.pool(), 2*ne23);
+            ggml_cuda_pool_alloc<      void *> ptrs_dst(ctx.pool(), 1*ne23);
 
-        const dim3 grid_dims(
-            (ne13 + threads_x - 1) / threads_x,
-            (ne12 + threads_y - 1) / threads_y
-        );
-        k_compute_batched_ptrs<<<grid_dims, block_dims, 0, main_stream>>>(
-                src0_ptr, src1_ptr, dst_ptr,
-                ptrs_src.get(), ptrs_dst.get(),
-                ne12, ne13,
-                ne23,
-                s02*src_type_size, s03*src_type_size,
-                s12*src_type_size, s13*src_type_size,
-                nbd2, nbd3,
-                r2, r3);
+            const int threads_x = 16;
+            const int threads_y = 16;
+            const dim3 block_dims(threads_x, threads_y);
 
-        CUDA_CHECK(cudaGetLastError());
+            const dim3 grid_dims(
+                (ne13 + threads_x - 1) / threads_x,
+                (ne12 + threads_y - 1) / threads_y
+            );
+            k_compute_batched_ptrs<<<grid_dims, block_dims, 0, main_stream>>>(
+                    src0_ptr, src1_ptr, dst_ptr,
+                    ptrs_src.get(), ptrs_dst.get(),
+                    ne12, ne13,
+                    ne23,
+                    nb02_eff, nb03_eff,
+                    nb12_eff, nb13_eff,
+                    nbd2, nbd3,
+                    r2, r3);
 
-        CUBLAS_CHECK(
-        cublasGemmBatchedEx(cublas_h, CUBLAS_OP_T, CUBLAS_OP_N,
-                ne01, ne11, ne10,
-                alpha, (const void **) (ptrs_src.get() + 0*ne23), cu_data_type_a, s01,
-                       (const void **) (ptrs_src.get() + 1*ne23), cu_data_type_b, s11,
-                beta,  (      void **) (ptrs_dst.get() + 0*ne23), cu_data_type,   ldc,
-                ne23,
-                cu_compute_type,
-                CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+            CUDA_CHECK(cudaGetLastError());
+
+            CUBLAS_CHECK(
+            cublasGemmBatchedEx(cublas_h, CUBLAS_OP_T, CUBLAS_OP_N,
+                    ne01, ne11, ne10,
+                    alpha, (const void **) (ptrs_src.get() + 0*ne23), cu_data_type_a, s01,
+                           (const void **) (ptrs_src.get() + 1*ne23), cu_data_type_b, s11,
+                    beta,  (      void **) (ptrs_dst.get() + 0*ne23), cu_data_type,   ldc,
+                    ne23,
+                    cu_compute_type,
+                    CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+        } else {
+            for (int64_t i13 = 0; i13 < ne13; ++i13) {
+                const int64_t i03 = i13 / r3;
+                for (int64_t i12 = 0; i12 < ne12; ++i12) {
+                    const int64_t i02 = i12 / r2;
+                    const char * a_i = (const char *) src0_ptr + i02*nb02_eff + i03*nb03_eff;
+                    const char * b_i = (const char *) src1_ptr + i12*nb12_eff + i13*nb13_eff;
+                          char * c_i = (      char *)  dst_ptr + i12*nbd2     + i13*nbd3;
+                    if (compute_type == GGML_TYPE_F32) {
+                        CUBLAS_CHECK(
+                            cublasSgemm(cublas_h, CUBLAS_OP_T, CUBLAS_OP_N,
+                                    ne01, ne11, ne10,
+                                    (const float *) alpha, (const float *) a_i, s01,
+                                                           (const float *) b_i, s11,
+                                    (const float *) beta,  (float       *) c_i, ldc));
+                    } else {
+                        CUBLAS_CHECK(
+                            cublasGemmEx(cublas_h, CUBLAS_OP_T, CUBLAS_OP_N,
+                                    ne01, ne11, ne10,
+                                    alpha, a_i, cu_data_type_a, s01,
+                                           b_i, cu_data_type_b, s11,
+                                    beta,  c_i, cu_data_type,   ldc,
+                                    cu_compute_type,
+                                    CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+                    }
+                }
+            }
+        }
     }
 
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
@@ -433,55 +471,9 @@ static bool ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml
     }
 }
 
-static bool ggml_cuda_mul_mat_core(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
-
-// rotated INT4 weights (GGML_INT4, see int4-wmma.cu) and skinny bf16 weights on RDNA3, then the regular path
-static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
-    if (ggml_cuda_mul_mat_skinny_rdna3(ctx, src0, src1, dst)) {
-        return false;
-    }
-    if (!ggml_cuda_int4_rotated(src0)) {
-        return ggml_cuda_mul_mat_core(ctx, src0, src1, dst);
-    }
-    GGML_ASSERT(ggml_get_src_scale(dst, 0) == nullptr);
-    if (ggml_cuda_int4_converted(src0)) {
-        // the converted weights are no longer Q4_0, only the INT4 kernels can read them
-        if (src1->ne[1] * src1->ne[2] * src1->ne[3] <= MMVQ_MAX_BATCH_SIZE) {
-            ggml_cuda_int4_matvec(ctx, src0, src1, dst, nullptr);
-            return false;
-        }
-        if (!ggml_cuda_int4_mul_mat(ctx, src0, src1, dst)) {
-            GGML_ABORT("rotated INT4 weight %s was converted in place but its matmul is not supported by the INT4 kernels", src0->name);
-        }
-        return false;
-    }
-    if (ggml_cuda_int4_mul_mat(ctx, src0, src1, dst)) {
-        return false;
-    }
-    if (src1->ne[1] <= MMVQ_MAX_BATCH_SIZE && ggml_cuda_int4_fused_ok(src1) && src0->ne[0] == src1->ne[0] && dst->type == GGML_TYPE_F32 &&
-        src0->ne[2] == 1 && src0->ne[3] == 1 && !src0->view_src) {
-        // decode: the rotation is fused into the Q8_1 quantization
-        ggml_cuda_mul_mat_vec_q(ctx, src0, src1, nullptr, dst, nullptr);
-        return false;
-    }
-    GGML_ASSERT(src1->type == GGML_TYPE_F32);
-    ggml_cuda_pool_alloc<float> rot(ctx.pool(), ggml_nelements(src1));
-    ggml_cuda_int4_rotate(ctx, src1, rot.get());
-    ggml_tensor src1_rot = *src1;
-    src1_rot.data  = rot.get();
-    src1_rot.extra = nullptr;
-    ggml_tensor * saved = dst->src[1];
-    dst->src[1] = &src1_rot;
-    ggml_cuda_int4_set_prerotated(true);
-    const bool folded = ggml_cuda_mul_mat_core(ctx, src0, &src1_rot, dst);
-    ggml_cuda_int4_set_prerotated(false);
-    dst->src[1] = saved;
-    return folded;
-}
-
 // returns true if a scaled matmul applied its weight scale in-kernel (mmvq/mmq epilogue, cuBLASLt fp8 fold or cuBLAS alpha),
 // so the caller can skip the separate ggml_cuda_op_mul_mat_scale pass
-static bool ggml_cuda_mul_mat_core(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
+static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
     GGML_TENSOR_BINARY_OP_LOCALS
 
     if (ggml_cuda_op_mul_mat_use_fwht(dst) && ggml_cuda_op_fwht(ctx, src1, dst)) {
@@ -506,6 +498,12 @@ static bool ggml_cuda_mul_mat_core(ggml_backend_cuda_context & ctx, const ggml_t
     if (bad_padding_clear || (src1->type != GGML_TYPE_F32 && src1->type != GGML_TYPE_BF16) ||
             (dst->type != GGML_TYPE_F32 && dst->type != GGML_TYPE_BF16)) {
         return ggml_cuda_mul_mat_cublas(ctx, src0, src1, dst);
+    }
+
+    // tiny inner dimension (e.g. NemoChonk's 3-stream hyper-connection mixing): BLAS GEMV/GEMM handle K <= 8 badly
+    if (ggml_cuda_should_use_mm_small_k(src0, src1, dst)) {
+        ggml_cuda_mul_mat_small_k(ctx, src0, src1, dst);
+        return false;
     }
 
     const int cc        = ggml_cuda_info().devices[ctx.device].cc;

@@ -1,72 +1,103 @@
-# Qwen4-35B-A3B on the AMD RX 7900 XT
+# llama.cpp
 
-This is [llama.cpp](https://github.com/ggml-org/llama.cpp) with speed changes for running ordinary **Qwen4-35B-A3B** GGUF files on an AMD RDNA3 card (gfx1100), aimed at reading long documents and books on one 20 GB RX 7900 XT. The same build also runs the rotated INT4 **Qwen3.8-27B** from [llama.cpp-rdna3-int4](https://github.com/22Caught/llama.cpp-rdna3-int4), one model at a time.
+![llama.cpp](https://raw.githubusercontent.com/ggml-org/llama-brand/refs/heads/master/logo/svg/cover/llama-cpp/cover-llama-cpp-dark.svg)
 
-> **Status: experimental and not yet run on a GPU.** It was prepared on a machine without one, so its speed and its output on real hardware are unknown. Run `examples/rdna3-qwen4/selftest.sh` before you trust anything it writes.
+<div align="center">
 
-- [Setup and comparison guide](docs/rdna3-qwen4/SETUP.md): build, check, serve, and compare with other engines
-- [THIRD_PARTY.md](THIRD_PARTY.md): where every part comes from, and its licence
-- [Qwen3.8-27B INT4 guide](docs/rdna3-int4/SETUP.md): only for the second model, which needs a specially prepared file
+<b>LLM inference in C/C++</b>
 
-## Credit
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+[![Release](https://img.shields.io/github/v/release/ggml-org/llama.cpp?color=brightgreen)](https://github.com/ggml-org/llama.cpp/releases?q=tag:v1)
+[![Nightly](https://img.shields.io/github/v/release/ggml-org/llama.cpp?label=nightly&filter=b*&color=orange)](https://github.com/ggml-org/llama.cpp/releases?q=b)
+[![Server](https://img.shields.io/github/actions/workflow/status/ggml-org/llama.cpp/server.yml?label=Server)](https://github.com/ggml-org/llama.cpp/actions/workflows/server.yml)
+[![Docker](https://img.shields.io/github/actions/workflow/status/ggml-org/llama.cpp/docker.yml?label=Docker)](https://github.com/ggml-org/llama.cpp/actions/workflows/docker.yml)
+[![Winget](https://img.shields.io/github/actions/workflow/status/ggml-org/llama.cpp/winget.yml?label=Winget)](https://github.com/ggml-org/llama.cpp/actions/workflows/winget.yml)
 
-Most of the speed work here was done by other people:
+[v1.0.0](https://huggingface.co/blog/ggml-org/llama-cpp-v1) / [ggml](https://github.com/ggml-org/ggml) / [ops](https://github.com/ggml-org/llama.cpp/blob/master/docs/ops.md) / [maintainer PRs](https://github.com/ggml-org/llama.cpp/pulls?q=is%3Apr%20is%3Aopen%20draft%3AFalse%20(author%3Asanmai%20OR%20author%3Argerganov%20OR%20author%3AKitaitiMakoto%20OR%20author%3Adanbev%20OR%20author%3Aaldehir%20OR%20author%3Amax-krasnyansky%20OR%20author%3ACISC%20OR%20author%3Aggerganov%20OR%20author%3Aam17an%20OR%20author%3Ajhen0409%20OR%20author%3Abartowski1182%20OR%20author%3Anikwen%20OR%20author%3Ahipudding%20OR%20author%3Aravi9%20OR%20author%3AServeurpersoCom%20OR%20author%3Athelittlefireman%20OR%20author%3Apwilkin%20OR%20author%3Areeselevine%20OR%20author%3Angxson%20OR%20author%3Ajeffbolznv%20OR%20author%3Amarty1885%20OR%20author%3A0cc4m%20OR%20author%3ATitaniumtown%20OR%20author%3Aangt%20OR%20author%3AIMbackK%20OR%20author%3Aarthw%20OR%20author%3AJohannesGaessler%20OR%20author%3AORippler%20OR%20author%3Aruixiang63%20OR%20author%3Axctan%20OR%20author%3AmasterFoad%20OR%20author%3Aallozaur%20OR%20author%3AAndreas-Krebbel%20OR%20author%3Ayomaytk%20OR%20author%3Aaendk%20OR%20author%3Awine99%20OR%20author%3Agaugarg-nv%20OR%20author%3Ataronaeo%20OR%20author%3Aforforever73%20OR%20author%3Achaxu01%20OR%20author%3Alhez%20OR%20author%3AAlekseiNikiforovIBM%20OR%20author%3Anetrunnereve%20OR%20author%3Afairydreaming%20OR%20author%3Aynankani%20OR%20author%3Aanujj%20OR%20author%3AAaronStGeorge%20OR%20author%3Aanavp-nvidia%20OR%20author%3AGeramy%20OR%20author%3Atboinovski1%20OR%20author%3Awanghqc)%20sort%3Aupdated-desc) / [dev stats](https://github.com/ggml-org/llama.cpp-dev) / [lib llama API](https://github.com/ggml-org/llama.cpp/issues/9289) / [llama-server REST API](https://github.com/ggml-org/llama.cpp/issues/9291)
 
-- **[stbraune](https://github.com/stbraune/llama.cpp-qwen4-gfx1100)** (commits by z3pr4h): the Qwen4 changes. Sparse attention on RDNA, faster top-k, fused steps and matrix-vector tuning. Each is a separate commit under the original author's name.
-- **[Sachin Mahesh](https://github.com/SILVERTHRONE32/llama.cpp-rdna3-int4)** (SILVERTHRONE32): the RDNA3 kernels, including the chunked gated-delta-net prompt kernel that Qwen4 uses, and the whole INT4 path for the 27B.
-- **[The ggml authors](https://github.com/ggml-org/llama.cpp)**: llama.cpp itself, including its Qwen4 support.
+</div>
 
-This repository joins those parts on one recent llama.cpp and adds the pieces between them. It is not affiliated with or endorsed by any of them. Please report problems [here](https://github.com/22Caught/llama.cpp-rdna3-qwen4/issues), not to them.
+## Description
 
-## What it adds to llama.cpp
+The main goal of `llama.cpp` is to enable LLM (and MLLM) inference with minimal setup and state-of-the-art performance on a wide range of hardware - locally and in the cloud.
 
-The base is llama.cpp [`557d166`](https://github.com/ggml-org/llama.cpp/commit/557d16642f31c0de2a1781b6b5a2d9ab403e83c3) (Dec 15, 2026).
-
-| Change | What it is for | From |
-|---|---|---|
-| Sparse attention on RDNA | Qwen4 picks about 2,000 cells out of the whole context. In llama.cpp `557d166`, RDNA3 reads all of it and slows down as the context grows | stbraune |
-| Converters for selected rows of a Q4 or Q5 cache | Keeps such a cache from being converted in full for every token | stbraune |
-| Faster top-k, fused hyper-connection steps, matrix-vector tuning | Less time per token | stbraune |
-| Chunked gated-delta-net prompt kernel | Faster prompt reading in 30 of the 40 layers | Sachin Mahesh |
-| Server prompt cache fix | Keeps the conversation you are about to return to | stbraune |
-| RDNA3 attention kernel steps aside for the sparse one, with an adjustable switch point | Lets the two forks' kernels work together | this repository |
-| INT4 weights marked per file | An ordinary model is never mistaken for a rotated INT4 one, even when both are loaded | this repository |
-| Fix for one-token expert products ([#32159](https://github.com/ggml-org/llama.cpp/pull/32159)) | An expert whose row count is not a multiple of 8 could overwrite its neighbour's result. Qwen4's experts are multiples of 8, so it was not affected | official llama.cpp, Dec 16 |
-| Launcher, GPU self-test, tuning and comparison scripts | Setting up, checking and measuring | this repository |
-
-**Official llama.cpp has moved on.** On Dec 18, 2026 it gained its own sparse attention for RDNA3 ([#32741](https://github.com/ggml-org/llama.cpp/pull/32741)). As of Dec 23 it uses it to read prompts, and to write with an F16 cache; with a Q8 cache it still reads the whole context for every word it writes. The gap to today's version is therefore smaller than the table suggests, so compare against a fresh build of it.
-
-stbraune measured 63-68 tokens/s at 100k-200k context on his own RX 7900 XT and build. That is his result, not a measurement of this repository.
+The `llama.cpp` project is built on top of the [ggml](https://github.com/ggml-org/ggml) library.
 
 ## Quick start
 
-You need Linux, a recent ROCm (clang from LLVM 19 or newer), an RDNA3 card that builds as gfx1100, and about 40 GB of disk for the model.
+A few options to get `llama.cpp` installed on your machine:
 
 ```bash
-git clone https://github.com/22Caught/llama.cpp-rdna3-qwen4 && cd llama.cpp-rdna3-qwen4
-# then follow docs/rdna3-qwen4/SETUP.md:
-#   step 1  build
-#   step 2  examples/rdna3-qwen4/selftest.sh build-qwen4    every line must say PASS
-#   step 3  download a model
-#   step 4  examples/rdna3-qwen4/serve.sh
+# curl
+curl -LsSf https://llama.app/install.sh | sh
+
+# powershell
+irm https://llama.app/install.ps1 | iex
 ```
 
-Speculative decoding is available and off by default. The build leaves out llama.cpp's web chat page, because it contains non-commercial logo material; the server's API is complete, so any chat app that speaks the OpenAI API can use it.
+- Visit https://llama.app and follow the instructions
+- Run with Docker - see our [Docker documentation](docs/docker.md)
+- Download pre-built binaries from the [releases page](https://github.com/ggml-org/llama.cpp/releases)
+- Build from source by cloning this repository - check out [our build guide](docs/build.md)
 
-## What was tested
+Once installed:
 
-- **On a CPU:** the whole tree builds; the new operator tests pass; small synthetic Qwen4 and Qwen3.5-type models give output identical to the code before these changes; the launchers work with speculative decoding on and off.
-- **For the GPU:** every changed GPU file passes a compile check for gfx1100. The main INT4 file needs a newer compiler than was available, so it was checked with stand-ins for three built-in functions.
-- **Not tested:** any GPU run. Correct output, speed, memory use and the real model files are unproven. Results are welcome as an [issue](https://github.com/22Caught/llama.cpp-rdna3-qwen4/issues), including failures.
+```sh
+# Download and run a model directly from Hugging Face
+llama cli -hf ggml-org/Qwen3.5-0.8B-GGUF
 
-## How this was made
+# Launch OpenAI-compatible API server
+llama serve -hf ggml-org/Qwen3.5-0.8B-GGUF
+```
 
-This port was made with **AI assistance**. Claude (Anthropic's AI model) merged the changes, wrote the connecting code, scripts and guides, and tested them as described above. The repository owner ([22Caught](https://github.com/22Caught)) directed the work. The code has not been reviewed line by line by an experienced human GPU developer. For that reason it will not be submitted to llama.cpp, and please don't submit it there on this project's behalf.
+<table align="center">
+    <tr>
+        <td align="center" width=50%>
+            <img width="1310" height="888" alt="VLM session with `llama cli`" src="https://github.com/user-attachments/assets/88726b48-1713-48aa-a525-95a02e78afc4" />
+            <i>VLM session with <b>llama cli</b></i>
+        </td>
+        <td align="center">
+            <img width="1392" height="958" alt="Llama Chat, the built-in chat app, against `llama serve` running Qwen 3.6" src="https://github.com/user-attachments/assets/b402f972-2e32-4def-8771-8d849f08cf2e" />
+            <i>Llama Chat, the built-in chat app, against <b>llama serve</b></i>
+        </td>
+    </tr>
+<table>
 
-The history starts from an unchanged snapshot of llama.cpp `557d166`. Earlier history is in [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) and [llama.cpp-rdna3-int4](https://github.com/22Caught/llama.cpp-rdna3-int4).
+## Documentation
 
-## Licence
+#### Tools
 
-MIT, see [LICENSE](LICENSE). llama.cpp is Copyright (c) 2023-2026 The ggml authors, and both forks are under the same licence. Libraries bundled with llama.cpp keep their own permissive licences. [THIRD_PARTY.md](THIRD_PARTY.md) has the full list, including the one part of llama.cpp to watch, its web chat page. No model weights are included; Qwen4-35B-A3B and Qwen3.8-27B are released by the Qwen team under Apache 2.0.
+- [cli](tools/cli/README.md)
+- [completion](tools/completion/README.md)
+- [server](tools/server/README.md)
+- [Text-to-speech (TTS) models](docs/multimodal/tts.md)
+- [GBNF grammars](grammars/README.md)
 
-For everything else about llama.cpp, see [its own README](https://github.com/ggml-org/llama.cpp/blob/557d16642f31c0de2a1781b6b5a2d9ab403e83c3/README.md).
+#### Development
+
+- [How to build](docs/build.md)
+- [Running on Docker](docs/docker.md)
+- [Build on Android](docs/android.md)
+- [Multi-GPU usage](docs/multi-gpu.md)
+- [Performance troubleshooting](docs/development/token_generation_performance_tips.md)
+- [GGML tips & tricks](https://github.com/ggml-org/llama.cpp/wiki/GGML-Tips-&-Tricks)
+- [XCFramework](docs/xcframework.md)
+- [Completions](docs/completions.md)
+- [Models](docs/models.md)
+- [Release process](docs/release.md)
+
+## Contributing
+
+- Contributors can open PRs
+- Collaborators will be invited based on contributions
+- Maintainers can push to branches in the `llama.cpp` repo and merge PRs into the `master` branch
+- Any help with managing issues, PRs and projects is very appreciated!
+- Read the [CONTRIBUTING.md](CONTRIBUTING.md) for more information
+
+## Acknowledgements
+
+- [yhirose/cpp-httplib](https://github.com/yhirose/cpp-httplib) - Single-header HTTP server, used by `llama-server` - MIT license
+- [google/wuffs](https://github.com/google/wuffs) - Single-file image format decoder, used by multimodal subsystem - Apache 2.0 or MIT license
+- [nlohmann/json](https://github.com/nlohmann/json) - Single-header JSON library, used by various tools/examples - MIT License
+- [mackron/miniaudio](https://github.com/mackron/miniaudio) - Single-header audio format decoder, used by multimodal subsystem - Public domain
+- [sheredom/subprocess.h](https://github.com/sheredom/subprocess.h) - Single-header process launching solution for C and C++ - Public domain
