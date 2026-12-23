@@ -23,6 +23,16 @@ The base is llama.cpp [`24cb049`](https://github.com/ggml-org/llama.cpp/commit/2
 
 None of these has been measured in this combination. `compare.py` compares it with official llama.cpp on your own documents; if you see no clear gain there, use official llama.cpp, which is tested by far more people.
 
+## Where this comes from
+
+| Date | What happened |
+|---|---|
+| **Nov 1, 2026** | **Original INT4 repository created**: [SILVERTHRONE32/llama.cpp-rdna3-int4](https://github.com/SILVERTHRONE32/llama.cpp-rdna3-int4), by Sachin Mahesh, built on llama.cpp of Aug 3 |
+| **Dec 3, 2026** | **Forward-port fork created**: [22Caught/llama.cpp-rdna3-int4](https://github.com/22Caught/llama.cpp-rdna3-int4/tree/qwen38-port), which moves his work to a newer llama.cpp. This repository is based on it |
+| Dec 4, 2026 | First Qwen4 commits in [stbraune's fork](https://github.com/stbraune/llama.cpp-qwen4-gfx1100). Its creation date is not known here, because it could not be reached when this was written |
+| Dec 16, 2026 | This repository created, combining the two |
+| Dec 23, 2026 | Cut down to Qwen4 only, on llama.cpp of Dec 23 |
+
 ## What was taken out, and when
 
 This patch shrinks as llama.cpp adds the same things itself. Dates in the right column are when the change was merged into llama.cpp.
@@ -52,7 +62,7 @@ This was before the Qwen4 version existed, in [llama.cpp-rdna3-int4](https://git
 | Convolution steps of the gated delta net layers in one step | The same, since Dec 8 ([#33868](https://github.com/ggml-org/llama.cpp/pull/33868)) |
 | Kernel for writing with the gated delta net layers, with its norm and gate steps built in | The same, since Dec 8 ([#33868](https://github.com/ggml-org/llama.cpp/pull/33868)) |
 | Sending the inputs to the card together | Its own version, since Nov 25 ([#30685](https://github.com/ggml-org/llama.cpp/pull/30685)) |
-| Matrix product and the addition after it in one step, when writing | Already there before the original fork began in August |
+| Matrix product and the addition after it in one step, when writing | Already in the version the original fork is built on (Aug 3) |
 | Extra tests for the gated delta net layers | Tests of the same kind, since Oct 14 ([#29353](https://github.com/ggml-org/llama.cpp/pull/29353)) |
 
 ### Taken out for other reasons
