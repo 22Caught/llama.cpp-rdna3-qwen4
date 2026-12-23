@@ -1130,8 +1130,17 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
     const bool quantized_kv = ggml_is_quantized(K->type) || ggml_is_quantized(V->type);
     const bool fast_convert = ggml_is_contiguously_allocated(K) && ggml_is_contiguously_allocated(V) &&
         (!GGML_CUDA_CC_IS_RDNA(cc) || n_kv >= 8192);
+    // if launch_fattn can convert only the rows that the index lists select, the cost does not grow with the context either:
+    // then the sparse kernel also wins for one or two queries (writing) once few of the positions are selected
+    const auto converts_rows = [](const ggml_tensor * t) {
+        return t->type == GGML_TYPE_F16 || (ggml_get_to_fp16_rows_cuda(t->type) != nullptr && ggml_is_contiguously_allocated(t) && t->ne[3] == 1 &&
+            t->nb[2] == ggml_row_size(t->type, t->ne[0]) && t->nb[1] == t->ne[2]*t->nb[2]);
+    };
+    static const bool few_rows_on = !getenv("GGML_FA_SPARSE_Q8") || atoi(getenv("GGML_FA_SPARSE_Q8")) != 0; // 0 turns this rule off
+    const bool few_rows = few_rows_on && GGML_CUDA_CC_IS_RDNA3(cc) && gqa_ratio >= 8 && converts_rows(K) && converts_rows(V) &&
+        4*Q->ne[1]*int64_t(ggml_get_op_params_i32(KQV, 4)) <= n_kv;
     if (tile_kernel != BEST_FATTN_KERNEL_NONE &&
-            gqa_opt_applies && gqa_ratio % 2 == 0 && (!quantized_kv || Q->ne[1] > 2 || (gqa_ratio >= 12 && fast_convert)) &&
+            gqa_opt_applies && gqa_ratio % 2 == 0 && (!quantized_kv || Q->ne[1] > 2 || (gqa_ratio >= 12 && fast_convert) || few_rows) &&
             ggml_cuda_flash_attn_ext_tile_shall_use_sparse(cc, dst, Q->ne[0], V->ne[0])) {
         return BEST_FATTN_KERNEL_TILE;
     }
