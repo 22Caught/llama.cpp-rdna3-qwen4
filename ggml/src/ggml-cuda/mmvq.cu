@@ -1387,6 +1387,9 @@ static std::pair<bool, bool> mmvq_flags_ncols_dst_1(const int cc, const mmvq_par
         // Trigger when the full thread block covers all K blocks in a single loop iteration.
         const int  nwarps = calc_nwarps(type, 1, table_id);
         bool       use    = nwarps > 1 && blocks_per_row_x <= nwarps * blocks_per_iter_1warp;
+        if (table_id == MMVQ_PARAMETERS_RDNA3_0 && blocks_per_row_x == nwarps * blocks_per_iter_1warp) {
+            use = false; // measured on RDNA3 for smaller K only
+        }
 
         constexpr std::array<ggml_type, 2> iq_slow_turing = {
             GGML_TYPE_IQ3_XXS,
