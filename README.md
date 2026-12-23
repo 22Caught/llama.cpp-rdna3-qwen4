@@ -5,6 +5,7 @@ This is a recent [llama.cpp](https://github.com/ggml-org/llama.cpp) with a small
 > **Status: experimental and not yet run on a GPU.** It was prepared on a machine without one, so its speed and its output on real hardware are unknown. Run `examples/rdna3-qwen4/selftest.sh` before you trust anything it writes.
 
 - [Setup and comparison guide](docs/rdna3-qwen4/SETUP.md): build, check, serve, and compare with other engines
+- [What was taken out, and when](#what-was-taken-out-and-when): parts dropped because llama.cpp now has them
 - [THIRD_PARTY.md](THIRD_PARTY.md): where every part comes from, and its licence
 
 ## What it adds to llama.cpp
@@ -21,6 +22,44 @@ The base is llama.cpp [`24cb049`](https://github.com/ggml-org/llama.cpp/commit/2
 | Launcher, GPU self-test, comparison script | Setting up, checking and measuring | this repository |
 
 None of these has been measured in this combination. `compare.py` compares it with official llama.cpp on your own documents; if you see no clear gain there, use official llama.cpp, which is tested by far more people.
+
+## What was taken out, and when
+
+This patch shrinks as llama.cpp adds the same things itself. Dates in the right column are when the change was merged into llama.cpp.
+
+### December 23, 2026: moved to llama.cpp of Dec 23 (`24cb049`)
+
+| Taken out | In this patch since | What llama.cpp has now |
+|---|---|---|
+| Sparse attention for RDNA3 (stbraune) | Dec 16 | Its own version, since Dec 18 ([#32741](https://github.com/ggml-org/llama.cpp/pull/32741)). One case stays in the patch: writing with a Q8 cache |
+| The setting for when sparse attention starts, and `tune.sh`, the script that measured it | Dec 16 | The same change makes this choice itself |
+| Server fix that keeps the conversation you are about to return to (stbraune) | Dec 16 | A different answer to the same problem, since Dec 16 ([#32303](https://github.com/ggml-org/llama.cpp/pull/32303)): conversations dropped from memory can be saved to disk. It is experimental and off by default; `QWEN4_DISK` turns it on |
+| Fix for one expert's results overwriting the next one's (Cary Palmer) | Dec 23 | It came from llama.cpp, merged there on Dec 16 ([#32159](https://github.com/ggml-org/llama.cpp/pull/32159)). It was copied here by itself first, and is now part of the base |
+
+### December 16, 2026: first Qwen4 version
+
+| Left out from the start | What llama.cpp had |
+|---|---|
+| Converting only the selected positions of a Q8 cache (stbraune) | The same thing, since Dec 7 ([#33682](https://github.com/ggml-org/llama.cpp/pull/33682)) |
+
+### December 15, 2026: moved to llama.cpp of Dec 15 (`557d166`)
+
+This was before the Qwen4 version existed, in [llama.cpp-rdna3-int4](https://github.com/22Caught/llama.cpp-rdna3-int4/tree/qwen38-port), which this patch grew out of. All of these parts came from Sachin Mahesh's fork.
+
+| Taken out | What llama.cpp had |
+|---|---|
+| Attention norm, position encoding and cache write in one step | The same, since Aug 9 ([#26767](https://github.com/ggml-org/llama.cpp/pull/26767)), and for Qwen's kind of position encoding since Nov 24 ([#32500](https://github.com/ggml-org/llama.cpp/pull/32500)) |
+| Convolution steps of the gated delta net layers in one step | The same, since Dec 8 ([#33868](https://github.com/ggml-org/llama.cpp/pull/33868)) |
+| Kernel for writing with the gated delta net layers, with its norm and gate steps built in | The same, since Dec 8 ([#33868](https://github.com/ggml-org/llama.cpp/pull/33868)) |
+| Sending the inputs to the card together | Its own version, since Nov 25 ([#30685](https://github.com/ggml-org/llama.cpp/pull/30685)) |
+| Matrix product and the addition after it in one step, when writing | Already there before the original fork began in August |
+| Extra tests for the gated delta net layers | Tests of the same kind, since Oct 14 ([#29353](https://github.com/ggml-org/llama.cpp/pull/29353)) |
+
+### Taken out for other reasons
+
+On December 23 the Qwen3.8-27B INT4 code moved to its own repository (see below), and the converters for Q4 and Q5 caches were dropped because the launcher uses Q8. These two, not llama.cpp, account for most of the drop in size, from about 5,200 added lines of code, scripts and tests to about 1,200.
+
+The next part likely to go is the prompt kernel for the gated delta net layers. llama.cpp has its own ([#29353](https://github.com/ggml-org/llama.cpp/pull/29353)), and once that runs on the RX 7900 series, this patch loses its main reason to exist.
 
 ## Quick start
 
