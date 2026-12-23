@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Compare Qwen4-35B-A3B servers (this branch, official llama.cpp, Avalon, Strata, ...) on speed and exact quoting.
+"""Compare Qwen4-35B-A3B servers (this build, official llama.cpp, Avalon, Strata, ...) on speed and exact quoting.
 
 Every server gets the same prompts over the OpenAI chat API, and all times are taken here, at the client, so the numbers
 do not depend on how each engine counts. Run one server at a time:
 
-    compare.py run --name this-branch --text mybook.txt           # server on port 8080
+    compare.py run --name rdna3-qwen4 --text mybook.txt           # server on port 8080
     compare.py run --name avalon      --text mybook.txt --url http://127.0.0.1:9000
     compare.py table                                              # side by side, as Markdown
 

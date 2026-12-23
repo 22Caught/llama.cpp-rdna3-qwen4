@@ -6,27 +6,24 @@ This lists the origin and licence of everything this repository adds to official
 
 | Source | Commit | Licence | What is used |
 |---|---|---|---|
-| [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) | `557d166` | MIT, (c) 2023-2026 The ggml authors | The base, including its Qwen4 support |
-| [ggml-org/llama.cpp #32159](https://github.com/ggml-org/llama.cpp/pull/32159) (Cary Palmer) | `4e3b93a` | MIT | A later fix for one-token expert products, as its own commit with its original author |
-| [SILVERTHRONE32/llama.cpp-rdna3-int4](https://github.com/SILVERTHRONE32/llama.cpp-rdna3-int4) (Sachin Mahesh) | `5e851d6` | MIT | RDNA3 kernels: chunked gated-delta-net prefill, prompt attention, INT4 (the INT4 part is not used by Qwen4) |
-| [22Caught/llama.cpp-rdna3-int4](https://github.com/22Caught/llama.cpp-rdna3-int4/tree/qwen38-port), branch `qwen38-port` | `ea96735` | MIT | The port of those kernels that this repository builds on |
-| [stbraune/llama.cpp-qwen4-gfx1100](https://github.com/stbraune/llama.cpp-qwen4-gfx1100) | `06695db` | MIT | The Qwen4 changes in the table below. His repository could not be reached on Dec 23, 2026; the copy used here was taken on Dec 16 and carries the MIT licence |
+| [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) | `24cb049` | MIT, (c) 2023-2026 The ggml authors | The base, including its Qwen4 support and sparse attention for RDNA3 |
+| [SILVERTHRONE32/llama.cpp-rdna3-int4](https://github.com/SILVERTHRONE32/llama.cpp-rdna3-int4) (Sachin Mahesh) | `5e851d6` | MIT | The chunked prompt kernel for the gated delta net layers, `ggml/src/ggml-cuda/gdn-chunk-rdna3.cuh` |
+| [22Caught/llama.cpp-rdna3-int4](https://github.com/22Caught/llama.cpp-rdna3-int4/tree/qwen38-port), branch `qwen38-port` | `ea96735` | MIT | The port of that kernel to a recent llama.cpp |
+| [stbraune/llama.cpp-qwen4-gfx1100](https://github.com/stbraune/llama.cpp-qwen4-gfx1100) | `06695db` | MIT | The changes in the table below. His repository could not be reached on Dec 23, 2026; the copy used here was taken on Dec 16 and carries the MIT licence |
 
-Each change taken from stbraune's fork is its own commit with its original author, and names the commit it came from:
+The first three rows below are his commits, under their original author's name; each names the commit it came from:
 
 | Original commit | Change |
 |---|---|
 | `41f4406`, `f017d5d` | Matrix-vector products tuned for RDNA3 |
-| `baa236f`, `aa4b9ec` | Sparse attention on RDNA |
-| `b85fff8` | Converters that read only the selected rows of a quantized cache |
 | `0546b56` | Fused hyper-connection and shared-expert steps |
 | `cacd617`, `9911454` | Faster top-k for the attention indexer |
-| `9f874be` | Server: keep the cached conversation that is about to be used |
+| `baa236f` | The context size from which sparse attention is used while writing (the rule only; the code is new) |
 | `b64d9a0`, `b33e55d` | Tests for the above |
 
 No code was taken from Avalon, Strata, rdna-boosts or rdna3-qwen4-opt. The last one has no licence file, so nothing in it may be reused without asking its author.
 
-Much of the code from both forks, and this port, was written with AI assistance (Claude), as their authors state. How copyright applies to AI-written code is unsettled and differs by country.
+Much of the code from both forks, and of this port, was written with AI assistance (Claude), as their authors state. How copyright applies to AI-written code is unsettled and differs by country.
 
 Libraries that official llama.cpp bundles keep their own permissive licences (MIT, Apache 2.0, BSD or public domain). Their texts are in `licenses/` and `vendor/`, and stay in place here.
 

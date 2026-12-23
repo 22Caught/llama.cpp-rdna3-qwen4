@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Start llama-server for Qwen4-35B-A3B on one RX 7900 XT. Works with any llama.cpp build, so the same settings can be
-# used to compare this branch with other builds: only QWEN4_BIN changes.
+# used to compare this build with others: only QWEN4_BIN changes.
 #
 #   QWEN4_BIN    folder with llama-server (required)
 #   QWEN4_MODEL  first GGUF file of the model (required)
 #   QWEN4_PLE    n-gram table GGUF, if it is not next to the model under its shard name
 #   QWEN4_CTX    context size (default 65536)
-#   QWEN4_KV     cache type for keys and values (default q8_0); QWEN4_KV_V sets values separately (q4_0 saves memory)
+#   QWEN4_KV     cache type for keys and values: q8_0 (default) or f16
+#   QWEN4_DISK   folder for conversations that no longer fit in RAM, also kept after a restart (off by default, experimental in llama.cpp)
 #   QWEN4_MTP    speculative decoding with the model's own MTP head: off (default), on (2 tokens ahead), or the number of tokens
 #   QWEN4_DRAFT  MTP head GGUF, for model files that do not contain one (only with QWEN4_MTP)
 #   QWEN4_NCMOE  layers whose experts stay in system RAM (default 0: everything on the GPU)
@@ -30,7 +31,7 @@ case "${QWEN4_MTP:-off}" in
     *)              mtp=$((10#$QWEN4_MTP)) ;;
 esac
 args=(-m "$QWEN4_MODEL" --alias qwen4-35b-a3b --host 127.0.0.1 --port "${QWEN4_PORT:-8080}"
-      -ngl 99 --fit off -np 1 -c "${QWEN4_CTX:-65536}" -fa on -ctk "$kv" -ctv "${QWEN4_KV_V:-$kv}"
+      -ngl 99 --fit off -np 1 -c "${QWEN4_CTX:-65536}" -fa on -ctk "$kv" -ctv "$kv"
       -b 2048 -ub "${QWEN4_UB:-1024}"
       # the n-gram table (12-41 GB) is read from disk as needed and never takes VRAM
       --load-mode mmap --lazy-mode on
@@ -38,6 +39,10 @@ args=(-m "$QWEN4_MODEL" --alias qwen4-35b-a3b --host 127.0.0.1 --port "${QWEN4_P
 if [[ -n "${QWEN4_PLE:-}" ]]; then
     [[ -f "$QWEN4_PLE" ]] || { echo "n-gram table not found: $QWEN4_PLE" >&2; exit 2; }
     args+=(--ple "$QWEN4_PLE")
+fi
+if [[ -n "${QWEN4_DISK:-}" ]]; then
+    mkdir -p -- "$QWEN4_DISK"
+    args+=(--cache-disk "$QWEN4_DISK")
 fi
 # off is llama.cpp's own default, so nothing is passed for it: with an explicit "--spec-type none" a draft file given any other way crashes the
 # server. Settings left in the shell must not turn drafting on or load a second model

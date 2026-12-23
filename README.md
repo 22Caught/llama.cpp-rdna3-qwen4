@@ -1,46 +1,30 @@
 # Qwen4-35B-A3B on the AMD RX 7900 XT
 
-This is [llama.cpp](https://github.com/ggml-org/llama.cpp) with speed changes for running ordinary **Qwen4-35B-A3B** GGUF files on an AMD RDNA3 card (gfx1100), aimed at reading long documents and books on one 20 GB RX 7900 XT. The same build also runs the rotated INT4 **Qwen3.8-27B** from [llama.cpp-rdna3-int4](https://github.com/22Caught/llama.cpp-rdna3-int4), one model at a time.
+This is a recent [llama.cpp](https://github.com/ggml-org/llama.cpp) with a small set of speed changes for running ordinary **Qwen4-35B-A3B** GGUF files on an AMD RDNA3 card (gfx1100), aimed at reading long documents and books on one 20 GB RX 7900 XT.
 
 > **Status: experimental and not yet run on a GPU.** It was prepared on a machine without one, so its speed and its output on real hardware are unknown. Run `examples/rdna3-qwen4/selftest.sh` before you trust anything it writes.
 
 - [Setup and comparison guide](docs/rdna3-qwen4/SETUP.md): build, check, serve, and compare with other engines
 - [THIRD_PARTY.md](THIRD_PARTY.md): where every part comes from, and its licence
-- [Qwen3.8-27B INT4 guide](docs/rdna3-int4/SETUP.md): only for the second model, which needs a specially prepared file
-
-## Credit
-
-Most of the speed work here was done by other people:
-
-- **[stbraune](https://github.com/stbraune/llama.cpp-qwen4-gfx1100)** (commits by z3pr4h): the Qwen4 changes. Sparse attention on RDNA, faster top-k, fused steps and matrix-vector tuning. Each is a separate commit under the original author's name.
-- **[Sachin Mahesh](https://github.com/SILVERTHRONE32/llama.cpp-rdna3-int4)** (SILVERTHRONE32): the RDNA3 kernels, including the chunked gated-delta-net prompt kernel that Qwen4 uses, and the whole INT4 path for the 27B.
-- **[The ggml authors](https://github.com/ggml-org/llama.cpp)**: llama.cpp itself, including its Qwen4 support.
-
-This repository joins those parts on one recent llama.cpp and adds the pieces between them. It is not affiliated with or endorsed by any of them. Please report problems [here](https://github.com/22Caught/llama.cpp-rdna3-qwen4/issues), not to them.
 
 ## What it adds to llama.cpp
 
-The base is llama.cpp [`557d166`](https://github.com/ggml-org/llama.cpp/commit/557d16642f31c0de2a1781b6b5a2d9ab403e83c3) (Dec 15, 2026).
+The base is llama.cpp [`24cb049`](https://github.com/ggml-org/llama.cpp/commit/24cb0499694fbd7ebcbb48fc1e3e45ed79ee273b) (Dec 23, 2026). It already has Qwen4 support and sparse attention for RDNA3, so only what it still lacks on this card is added:
 
 | Change | What it is for | From |
 |---|---|---|
-| Sparse attention on RDNA | Qwen4 picks about 2,000 cells out of the whole context. In llama.cpp `557d166`, RDNA3 reads all of it and slows down as the context grows | stbraune |
-| Converters for selected rows of a Q4 or Q5 cache | Keeps such a cache from being converted in full for every token | stbraune |
-| Faster top-k, fused hyper-connection steps, matrix-vector tuning | Less time per token | stbraune |
-| Chunked gated-delta-net prompt kernel | Faster prompt reading in 30 of the 40 layers | Sachin Mahesh |
-| Server prompt cache fix | Keeps the conversation you are about to return to | stbraune |
-| RDNA3 attention kernel steps aside for the sparse one, with an adjustable switch point | Lets the two forks' kernels work together | this repository |
-| INT4 weights marked per file | An ordinary model is never mistaken for a rotated INT4 one, even when both are loaded | this repository |
-| Fix for one-token expert products ([#32159](https://github.com/ggml-org/llama.cpp/pull/32159)) | An expert whose row count is not a multiple of 8 could overwrite its neighbour's result. Qwen4's experts are multiples of 8, so it was not affected | official llama.cpp, Dec 16 |
-| Launcher, GPU self-test, tuning and comparison scripts | Setting up, checking and measuring | this repository |
+| Prompt kernel for the gated delta net layers | Reads prompts in chunks of 64 tokens in 30 of the 40 layers. llama.cpp's own version of this does not run on the RX 7900 series, which takes the tokens one by one | Sachin Mahesh |
+| Sparse attention while writing with a Q8 cache | llama.cpp uses it to read prompts, and to write with an F16 cache. With a Q8 cache it reads the whole context for every word it writes | stbraune's rule, rewritten here |
+| Faster top-k | Picks the positions that sparse attention reads, in one GPU job per batch instead of several | stbraune |
+| Matrix products tuned for RDNA3 | Less time per token, mostly for the small matrices of the hyper-connections | stbraune |
+| Two fused steps | Fewer separate GPU jobs per layer. Probably a small gain | stbraune |
+| Launcher, GPU self-test, comparison script | Setting up, checking and measuring | this repository |
 
-**Official llama.cpp has moved on.** On Dec 18, 2026 it gained its own sparse attention for RDNA3 ([#32741](https://github.com/ggml-org/llama.cpp/pull/32741)). As of Dec 23 it uses it to read prompts, and to write with an F16 cache; with a Q8 cache it still reads the whole context for every word it writes. The gap to today's version is therefore smaller than the table suggests, so compare against a fresh build of it.
-
-stbraune measured 63-68 tokens/s at 100k-200k context on his own RX 7900 XT and build. That is his result, not a measurement of this repository.
+None of these has been measured in this combination. `compare.py` compares it with official llama.cpp on your own documents; if you see no clear gain there, use official llama.cpp, which is tested by far more people.
 
 ## Quick start
 
-You need Linux, a recent ROCm (clang from LLVM 19 or newer), an RDNA3 card that builds as gfx1100, and about 40 GB of disk for the model.
+You need Linux, a recent ROCm, an RDNA3 card that builds as gfx1100, and about 40 GB of disk for the model.
 
 ```bash
 git clone https://github.com/22Caught/llama.cpp-rdna3-qwen4 && cd llama.cpp-rdna3-qwen4
@@ -53,20 +37,26 @@ git clone https://github.com/22Caught/llama.cpp-rdna3-qwen4 && cd llama.cpp-rdna
 
 Speculative decoding is available and off by default. The build leaves out llama.cpp's web chat page, because it contains non-commercial logo material; the server's API is complete, so any chat app that speaks the OpenAI API can use it.
 
-## What was tested
+## Credit
 
-- **On a CPU:** the whole tree builds; the new operator tests pass; small synthetic Qwen4 and Qwen3.5-type models give output identical to the code before these changes; the launchers work with speculative decoding on and off.
-- **For the GPU:** every changed GPU file passes a compile check for gfx1100. The main INT4 file needs a newer compiler than was available, so it was checked with stand-ins for three built-in functions.
-- **Not tested:** any GPU run. Correct output, speed, memory use and the real model files are unproven. Results are welcome as an [issue](https://github.com/22Caught/llama.cpp-rdna3-qwen4/issues), including failures.
+- **[Sachin Mahesh](https://github.com/SILVERTHRONE32/llama.cpp-rdna3-int4)** (SILVERTHRONE32): the prompt kernel for the gated delta net layers.
+- **[stbraune](https://github.com/stbraune/llama.cpp-qwen4-gfx1100)** (commits by z3pr4h): top-k, matrix products, the fused steps, and the idea and measured switch point for sparse attention with a quantized cache. His commits are here under the original author's name.
+- **[The ggml authors](https://github.com/ggml-org/llama.cpp)**: llama.cpp itself, including its Qwen4 support and sparse attention.
+
+This repository is not affiliated with or endorsed by any of them. Please report problems [here](https://github.com/22Caught/llama.cpp-rdna3-qwen4/issues), not to them.
+
+## What happened to Qwen3.8-27B INT4?
+
+Earlier versions of this repository also ran the rotated INT4 file of Qwen3.8-27B. That code lives in its own repository, [llama.cpp-rdna3-int4](https://github.com/22Caught/llama.cpp-rdna3-int4). **This build cannot run that file correctly:** its weights are stored rotated, and official llama.cpp does not know how to read them. The last version here that ran both is commit [`d2a995f`](https://github.com/22Caught/llama.cpp-rdna3-qwen4/tree/d2a995fcee70fa6d633d95131760a713b4d4c2be).
 
 ## How this was made
 
-This port was made with **AI assistance**. Claude (Anthropic's AI model) merged the changes, wrote the connecting code, scripts and guides, and tested them as described above. The repository owner ([22Caught](https://github.com/22Caught)) directed the work. The code has not been reviewed line by line by an experienced human GPU developer. For that reason it will not be submitted to llama.cpp, and please don't submit it there on this project's behalf.
+This port was made with **AI assistance**. Claude (Anthropic's AI model) merged the changes, wrote the connecting code, scripts and guides, and tested them as described in the [guide](docs/rdna3-qwen4/SETUP.md#what-was-checked). The repository owner ([22Caught](https://github.com/22Caught)) directed the work. The code has not been reviewed line by line by an experienced human GPU developer. For that reason it will not be submitted to llama.cpp, and please don't submit it there on this project's behalf.
 
-The history starts from an unchanged snapshot of llama.cpp `557d166`. Earlier history is in [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) and [llama.cpp-rdna3-int4](https://github.com/22Caught/llama.cpp-rdna3-int4).
+llama.cpp is included as an unchanged snapshot, followed by one commit per change. Its own history is in [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp).
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). llama.cpp is Copyright (c) 2023-2026 The ggml authors, and both forks are under the same licence. Libraries bundled with llama.cpp keep their own permissive licences. [THIRD_PARTY.md](THIRD_PARTY.md) has the full list, including the one part of llama.cpp to watch, its web chat page. No model weights are included; Qwen4-35B-A3B and Qwen3.8-27B are released by the Qwen team under Apache 2.0.
+MIT, see [LICENSE](LICENSE). llama.cpp is Copyright (c) 2023-2026 The ggml authors, and both forks are under the same licence. Libraries bundled with llama.cpp keep their own permissive licences. [THIRD_PARTY.md](THIRD_PARTY.md) has the full list, including the one part of llama.cpp to watch, its web chat page. No model weights are included; Qwen4-35B-A3B is released by the Qwen team under Apache 2.0.
 
-For everything else about llama.cpp, see [its own README](https://github.com/ggml-org/llama.cpp/blob/557d16642f31c0de2a1781b6b5a2d9ab403e83c3/README.md).
+For everything else about llama.cpp, see [its own README](https://github.com/ggml-org/llama.cpp/blob/24cb0499694fbd7ebcbb48fc1e3e45ed79ee273b/README.md).

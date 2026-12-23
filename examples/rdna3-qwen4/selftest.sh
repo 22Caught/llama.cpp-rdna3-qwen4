@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check on your own GPU that every kernel this branch changes computes the right numbers: each result is compared with the CPU's.
+# Check on your own GPU that every kernel this repository changes computes the right numbers: each result is compared with the CPU's.
 # Run this before trusting any output or timing.   examples/rdna3-qwen4/selftest.sh [build folder, default build-qwen4]
 set -uo pipefail
 bin="${1:-build-qwen4}/bin/test-backend-ops"
@@ -21,9 +21,8 @@ run() { # label, op, filter on the test parameters (empty = all), extra environm
 }
 # head size 256 is the one Qwen4 uses; the full attention list takes far longer
 run "attention (sparse and dense)"               FLASH_ATTN_EXT  'hsk=256,' A=1
-run "attention, RDNA3 kernel kept at depth"      FLASH_ATTN_EXT  'hsk=256,.*n_kv_max=2051' GGML_FA_RDNA3_SPARSE=0
 run "indexer top-k"                              TOP_K           '' A=1
-run "gated delta net"                            GATED_DELTA_NET '' A=1
+run "gated delta net (reading prompts)"          GATED_DELTA_NET '' A=1
 run "matrix products"                            MUL_MAT         '' A=1
 run "expert matrix products"                     MUL_MAT_ID      '' A=1
 run "hyper-connection weights"                   DSV4_HC_POST    '' A=1
